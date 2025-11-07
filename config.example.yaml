@@ -1,0 +1,51 @@
+# Example configuration for Xipholeptos proxy
+
+listen:
+  address: 0.0.0.0
+  port: 3128
+  # Optional admin listener for metrics
+  admin_address: 127.0.0.1
+  admin_port: 9090
+
+allowlist:
+  hosts:
+    - example.com
+    - .google.com
+    - api.service.local:8443
+  http_path_prefixes:
+    - http://example.com/public/
+  regex:
+    - ^https?://updates\.vendor\.com(:\d+)?/v[0-9]+/manifest\.json$
+    - .*
+
+https:
+  mitm_enabled: false
+  ca_cert_file: ""
+  ca_key_file: ""
+
+transport:
+  dial_timeout_ms: 5000
+  keepalive_ms: 30000
+  max_idle_conns: 100
+  max_idle_conns_per_host: 10
+  idle_conn_timeout_ms: 90000
+
+tls:
+  min_version: 1.2
+  max_version: 1.3
+  cipher_suites:
+    - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+    - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+    - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+    - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+  curves:
+    - X25519
+    - CurveP256
+
+logging:
+  level: info
+  format: json
+
+metrics:
+  enabled: true
+
