@@ -15,12 +15,17 @@ import (
 
 	"golang.org/x/net/http2"
 
+	"crypto/tls"
+
 	"xipholeptos/internal/auth/clienttoken"
 	"xipholeptos/internal/auth/proxyauth"
 	"xipholeptos/internal/config"
+	"xipholeptos/internal/credstore"
 	"xipholeptos/internal/filter"
+	"xipholeptos/internal/inject"
 	"xipholeptos/internal/logging"
 	"xipholeptos/internal/metrics"
+	"xipholeptos/internal/mitm"
 	"xipholeptos/internal/store"
 )
 
@@ -35,6 +40,10 @@ type Server struct {
 	adminSrv      *http.Server
 	tokens        *clienttoken.Service
 	adminRegister func(*http.ServeMux)
+	mitmAuth      *mitm.Authority
+	mitmPolicy    *filter.MITMPolicy
+	creds         credstore.Fetcher
+	inject        *inject.Engine
 }
 
 // Option configures optional Server dependencies.
@@ -51,6 +60,28 @@ func WithTokenService(tokens *clienttoken.Service) Option {
 func WithAdminRegister(fn func(*http.ServeMux)) Option {
 	return func(s *Server) {
 		s.adminRegister = fn
+	}
+}
+
+// WithMITM enables CONNECT MITM using the given authority and policy.
+func WithMITM(auth *mitm.Authority, policy *filter.MITMPolicy) Option {
+	return func(s *Server) {
+		s.mitmAuth = auth
+		s.mitmPolicy = policy
+	}
+}
+
+// WithCredentialFetcher sets the secret backend used for injection.
+func WithCredentialFetcher(f credstore.Fetcher) Option {
+	return func(s *Server) {
+		s.creds = f
+	}
+}
+
+// WithInjectEngine sets the upstream inject rule engine.
+func WithInjectEngine(e *inject.Engine) Option {
+	return func(s *Server) {
+		s.inject = e
 	}
 }
 
@@ -89,14 +120,34 @@ func New(cfg *config.Config, matcher *filter.Matcher, logger logging.Logger, opt
 		opt(s)
 	}
 
-	handler := &coreHandler{
-		matcher:      matcher,
-		logger:       logger,
-		forwarder:    forwarder,
-		metrics:      metricsRecorder,
-		tokens:       s.tokens,
-		authRequired: cfg.ClientAuth.Enabled && s.tokens != nil,
+	var mitmTransport *http.Transport
+	if s.mitmAuth != nil {
+		tlsClient := &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			NextProtos: []string{"http/1.1"},
+		}
+		mitmTransport = &http.Transport{
+			Proxy:               nil,
+			ForceAttemptHTTP2:   false,
+			TLSClientConfig:     tlsClient,
+			TLSHandshakeTimeout: 10 * time.Second,
+		}
 	}
+
+	handler := &coreHandler{
+		matcher:       matcher,
+		logger:        logger,
+		forwarder:     forwarder,
+		metrics:       metricsRecorder,
+		tokens:        s.tokens,
+		authRequired:  cfg.ClientAuth.Enabled && s.tokens != nil,
+		mitm:          s.mitmAuth,
+		mitmPolicy:    s.mitmPolicy,
+		creds:         s.creds,
+		inject:        s.inject,
+		mitmTransport: mitmTransport,
+	}
+	forwarder.injectApply = handler.applyInject
 
 	server := &http.Server{
 		Addr:         addr,
@@ -157,12 +208,17 @@ func (s *Server) Run(ctx context.Context) error {
 }
 
 type coreHandler struct {
-	matcher      *filter.Matcher
-	logger       logging.Logger
-	forwarder    *forwarder
-	metrics      *metrics.Recorder
-	tokens       *clienttoken.Service
-	authRequired bool
+	matcher       *filter.Matcher
+	logger        logging.Logger
+	forwarder     *forwarder
+	metrics       *metrics.Recorder
+	tokens        *clienttoken.Service
+	authRequired  bool
+	mitm          *mitm.Authority
+	mitmPolicy    *filter.MITMPolicy
+	creds         credstore.Fetcher
+	inject        *inject.Engine
+	mitmTransport *http.Transport
 }
 
 func (h *coreHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -247,10 +303,20 @@ func (h *coreHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
 	if h.metrics != nil {
 		h.metrics.RecordCONNECTAllowed()
 	}
+
+	useMITM := h.mitm != nil && h.mitmPolicy != nil && h.mitmPolicy.Enabled(authority)
+	if useMITM {
+		h.handleConnectMITM(w, r, authority)
+		return
+	}
+	h.handleConnectOpaque(w, r, authority)
+}
+
+func (h *coreHandler) handleConnectOpaque(w http.ResponseWriter, r *http.Request, authority string) {
+	ctx := r.Context()
 	upstream, err := h.forwarder.dialContext(ctx, "tcp", authority)
 	if err != nil {
 		h.logger.Warn("CONNECT upstream dial failed", "authority", authority, "error", err)

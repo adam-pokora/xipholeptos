@@ -15,10 +15,11 @@ import (
 )
 
 type forwarder struct {
-	transport *http.Transport
-	dialer    *net.Dialer
-	logger    logging.Logger
-	tls       *tlsconfig.Builder
+	transport   *http.Transport
+	dialer      *net.Dialer
+	logger      logging.Logger
+	tls         *tlsconfig.Builder
+	injectApply func(ctx context.Context, req *http.Request) error
 }
 
 func newForwarder(cfg *config.Config, logger logging.Logger) (*forwarder, error) {
@@ -82,6 +83,14 @@ func (f *forwarder) handle(w http.ResponseWriter, r *http.Request) {
 	outReq.Header.Del("Proxy-Authorization")
 	outReq.Header.Del("Proxy-Connection")
 	appendXForwardedFor(outReq.Header, r.RemoteAddr)
+
+	if f.injectApply != nil {
+		if err := f.injectApply(r.Context(), outReq); err != nil {
+			f.logger.Warn("inject failed", "error", err)
+			http.Error(w, "blocked by policy", http.StatusForbidden)
+			return
+		}
+	}
 
 	resp, err := f.transport.RoundTrip(outReq)
 	if err != nil {

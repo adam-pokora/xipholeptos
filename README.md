@@ -9,7 +9,11 @@ control TLS policy (versions, cipher suites, curves).
 
 - URL allowlist with host, suffix, HTTP path prefix, and optional regex rules
 - Explicit HTTP forward proxying with CONNECT tunnelling for HTTPS
-- HTTP/2 enabled by default; transparently handles WebSocket upgrades
+- Optional CONNECT MITM (local CA + ECDSA P-256 leaf minting; per-host `mitm: false` opaque bypass)
+- Per-client short-lived `xip_` proxy tokens (admin issue API; 407 + Basic/Bearer challenges)
+- Pluggable `credential_provider` (pca-vault KV v2 via `X-Vault-Token` file)
+- Upstream credential injection: bearer, static header, query (body deferred; upgrades → 501)
+- HTTP/2 on the proxy listener; MITM/injected upstream forced to HTTP/1.1 in v1
 - No caching of upstream responses
 - Configurable outbound transport timeouts and connection pooling
 - TLS policy builder for both listener and client transports
