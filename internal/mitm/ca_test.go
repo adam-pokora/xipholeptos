@@ -58,6 +58,12 @@ func TestAssertHostSNI(t *testing.T) {
 	if err := mitm.AssertHostSNIEqual("a.example.com:443", "b.example.com"); err == nil {
 		t.Fatal("expected mismatch")
 	}
+	if err := mitm.AssertHostSNIEqual("127.0.0.1:8443", ""); err != nil {
+		t.Fatalf("IP without SNI should be ok: %v", err)
+	}
+	if err := mitm.AssertHostSNIEqual("api.example.com:443", ""); err == nil {
+		t.Fatal("hostname without SNI should fail")
+	}
 }
 
 func mustTestCA(t *testing.T) (certPEM, keyPEM []byte) {

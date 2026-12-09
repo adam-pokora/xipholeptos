@@ -46,6 +46,14 @@ func (t *TokenFile) Reload() error {
 	return nil
 }
 
+// SetToken updates the in-memory token (e.g. after renew-self). Does not write the file.
+func (t *TokenFile) SetToken(token string) {
+	t.mu.Lock()
+	t.token = strings.TrimSpace(token)
+	t.lastCheck = time.Now()
+	t.mu.Unlock()
+}
+
 // Token returns the current token, refreshing if mtime changed (throttled).
 func (t *TokenFile) Token() (string, error) {
 	t.mu.RLock()

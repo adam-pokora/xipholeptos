@@ -28,6 +28,7 @@ type VaultKVv2Fetcher struct {
 	tokens         *TokenFile
 	secretField    string
 	expiresAtField string
+	renewSelf      bool
 	client         *http.Client
 	cache          *credCache
 	group          singleflight.Group
@@ -99,6 +100,7 @@ func NewVaultKVv2(cfg config.CredentialProviderConfig) (*VaultKVv2Fetcher, error
 		tokens:         tf,
 		secretField:    secretField,
 		expiresAtField: strings.TrimSpace(cfg.ExpiresAtField),
+		renewSelf:      cfg.RenewSelf,
 		client: &http.Client{
 			Timeout: timeout,
 			Transport: &http.Transport{
@@ -112,6 +114,105 @@ func NewVaultKVv2(cfg config.CredentialProviderConfig) (*VaultKVv2Fetcher, error
 // ReloadToken re-reads the Vault token file (SIGHUP).
 func (f *VaultKVv2Fetcher) ReloadToken() error {
 	return f.tokens.Reload()
+}
+
+// RenewSelfEnabled reports whether background renew-self is configured.
+func (f *VaultKVv2Fetcher) RenewSelfEnabled() bool {
+	return f != nil && f.renewSelf
+}
+
+// RenewSelfResult is the outcome of a Vault token renew-self call.
+type RenewSelfResult struct {
+	LeaseDuration time.Duration
+	Renewable     bool
+	ClientToken   string
+}
+
+// RenewSelf calls POST /v1/auth/token/renew-self and updates the in-memory token if rotated.
+func (f *VaultKVv2Fetcher) RenewSelf(ctx context.Context) (RenewSelfResult, error) {
+	token, err := f.tokens.Token()
+	if err != nil {
+		return RenewSelfResult{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, f.baseURL+"/v1/auth/token/renew-self", nil)
+	if err != nil {
+		return RenewSelfResult{}, err
+	}
+	req.Header.Set(f.authHeader, token)
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return RenewSelfResult{}, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return RenewSelfResult{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return RenewSelfResult{}, fmt.Errorf("vault renew-self status %d", resp.StatusCode)
+	}
+	var envelope struct {
+		Auth *struct {
+			ClientToken   string `json:"client_token"`
+			LeaseDuration int    `json:"lease_duration"`
+			Renewable     bool   `json:"renewable"`
+		} `json:"auth"`
+	}
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return RenewSelfResult{}, err
+	}
+	if envelope.Auth == nil {
+		return RenewSelfResult{}, errors.New("vault renew-self missing auth")
+	}
+	res := RenewSelfResult{
+		LeaseDuration: time.Duration(envelope.Auth.LeaseDuration) * time.Second,
+		Renewable:     envelope.Auth.Renewable,
+		ClientToken:   envelope.Auth.ClientToken,
+	}
+	if res.ClientToken != "" && res.ClientToken != token {
+		f.tokens.SetToken(res.ClientToken)
+	}
+	return res, nil
+}
+
+// StartRenewSelfLoop periodically renews the Vault token until ctx is cancelled.
+// Interval is half the lease (min 30s, max 30m). Stops if the token is not renewable.
+func (f *VaultKVv2Fetcher) StartRenewSelfLoop(ctx context.Context, logf func(string, ...any)) {
+	if f == nil || !f.renewSelf {
+		return
+	}
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+	go func() {
+		timer := time.NewTimer(0)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				res, err := f.RenewSelf(ctx)
+				if err != nil {
+					logf("vault renew-self failed", "error", err)
+					timer.Reset(30 * time.Second)
+					continue
+				}
+				if !res.Renewable {
+					logf("vault token not renewable; stopping renew-self loop")
+					return
+				}
+				wait := res.LeaseDuration / 2
+				if wait < 30*time.Second {
+					wait = 30 * time.Second
+				}
+				if wait > 30*time.Minute {
+					wait = 30 * time.Minute
+				}
+				timer.Reset(wait)
+			}
+		}
+	}()
 }
 
 // Fetch implements Fetcher.

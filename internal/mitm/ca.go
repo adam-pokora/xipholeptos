@@ -232,11 +232,18 @@ func HostFromAuthority(authority string) string {
 }
 
 // AssertHostSNIEqual checks CONNECT host equals TLS SNI (case-insensitive, no port).
+// Empty SNI is allowed only when CONNECT targets an IP literal (clients often omit SNI for IPs).
 func AssertHostSNIEqual(connectAuthority, sni string) error {
 	ch := HostFromAuthority(connectAuthority)
+	if ch == "" {
+		return errors.New("missing connect host")
+	}
 	sh := normalizeHost(sni)
-	if ch == "" || sh == "" {
-		return errors.New("missing connect host or SNI")
+	if sh == "" {
+		if net.ParseIP(ch) != nil {
+			return nil
+		}
+		return errors.New("missing SNI for hostname CONNECT")
 	}
 	if ch != sh {
 		return fmt.Errorf("CONNECT host %q != SNI %q", ch, sh)

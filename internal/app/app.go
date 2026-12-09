@@ -103,6 +103,11 @@ func Run(ctx context.Context, cfg *config.Config, logger logging.Logger) error {
 
 	if vaultFetcher != nil {
 		go watchVaultTokenReload(ctx, vaultFetcher, logger)
+		if vaultFetcher.RenewSelfEnabled() {
+			vaultFetcher.StartRenewSelfLoop(ctx, func(msg string, args ...any) {
+				logger.Warn(msg, args...)
+			})
+		}
 	}
 
 	server, err := proxy.New(cfg, matcher, logger, opts...)

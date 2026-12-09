@@ -44,50 +44,74 @@ func (h *coreHandler) handleConnectMITM(w http.ResponseWriter, r *http.Request, 
 	if buf.Reader.Buffered() > 0 {
 		rawClient = io.MultiReader(buf.Reader, clientConn)
 	}
-	tlsServer := tls.Server(&bufConn{Conn: clientConn, r: rawClient}, h.mitm.ServerTLSConfig())
-	if err := tlsServer.HandshakeContext(r.Context()); err != nil {
-		h.logger.Warn("MITM handshake failed", "authority", authority, "error", err)
-		tlsServer.Close()
+
+	connectHost := mitm.HostFromAuthority(authority)
+	leaf, err := h.mitm.Certificate(connectHost)
+	if err != nil {
+		h.logger.Warn("MITM leaf mint failed", "host", connectHost, "error", err)
+		clientConn.Close()
 		return
 	}
-	state := tlsServer.ConnectionState()
-	if err := mitm.AssertHostSNIEqual(authority, state.ServerName); err != nil {
+	tlsCfg := &tls.Config{
+		Certificates: []tls.Certificate{*leaf},
+		MinVersion:   tls.VersionTLS12,
+		NextProtos:   []string{"http/1.1"},
+		GetCertificate: func(chi *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			// Reject SNI≠CONNECT during handshake so both sides fail fast.
+			if err := mitm.AssertHostSNIEqual(authority, chi.ServerName); err != nil {
+				return nil, err
+			}
+			if chi.ServerName == "" {
+				return leaf, nil
+			}
+			return h.mitm.Certificate(chi.ServerName)
+		},
+	}
+	tlsServer := tls.Server(&bufConn{Conn: clientConn, r: rawClient}, tlsCfg)
+	if err := tlsServer.HandshakeContext(r.Context()); err != nil {
+		h.logger.Warn("MITM handshake failed", "authority", authority, "error", err)
+		closeTLS(tlsServer)
+		return
+	}
+	// Belt-and-suspenders: re-check negotiated ServerName after handshake.
+	if err := mitm.AssertHostSNIEqual(authority, tlsServer.ConnectionState().ServerName); err != nil {
 		h.logger.Warn("CONNECT/SNI mismatch", "error", err)
-		tlsServer.Close()
+		closeTLS(tlsServer)
 		return
 	}
 
 	br := bufio.NewReader(tlsServer)
 	for {
-		if h.tokens != nil {
-			if auth, ok := ClientAuthFromContext(r.Context()); ok {
-				if _, err := h.tokens.ValidateHash(auth.TokenHash); err != nil {
-					// Mid-tunnel expiry/revocation: close TLS so client reconnects for outer 407.
-					tlsServer.Close()
-					return
-				}
-			}
-		}
-
 		req, err := http.ReadRequest(br)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				h.logger.Warn("MITM read request failed", "error", err)
 			}
-			tlsServer.Close()
+			closeTLS(tlsServer)
 			return
+		}
+
+		// Re-check after each request so mid-tunnel revoke/expiry closes before inject/upstream.
+		if h.tokens != nil {
+			if auth, ok := ClientAuthFromContext(r.Context()); ok {
+				if _, err := h.tokens.ValidateHash(auth.TokenHash); err != nil {
+					// Close TLS so client reconnects and receives a real outer 407.
+					closeTLS(tlsServer)
+					return
+				}
+			}
 		}
 
 		if isUpgradeRequest(req) {
 			writeMITMError(tlsServer, http.StatusNotImplemented, "upgrade not supported")
-			tlsServer.Close()
+			closeTLS(tlsServer)
 			return
 		}
 
 		if err := mitm.AssertInnerHostEqual(authority, req.Host); err != nil {
 			h.logger.Warn("inner Host mismatch", "error", err)
 			writeMITMError(tlsServer, http.StatusBadRequest, "bad request")
-			tlsServer.Close()
+			closeTLS(tlsServer)
 			return
 		}
 
@@ -115,7 +139,7 @@ func (h *coreHandler) handleConnectMITM(w http.ResponseWriter, r *http.Request, 
 		if err := h.applyInject(r.Context(), outReq); err != nil {
 			h.logger.Warn("inject failed", "error", err)
 			writeMITMError(tlsServer, http.StatusForbidden, "blocked by policy")
-			tlsServer.Close()
+			closeTLS(tlsServer)
 			return
 		}
 
@@ -123,22 +147,30 @@ func (h *coreHandler) handleConnectMITM(w http.ResponseWriter, r *http.Request, 
 		if err != nil {
 			h.logger.Warn("MITM upstream failed", "error", err)
 			writeMITMError(tlsServer, http.StatusBadGateway, "upstream request failed")
-			tlsServer.Close()
+			closeTLS(tlsServer)
 			return
 		}
 
 		if err := resp.Write(tlsServer); err != nil {
 			resp.Body.Close()
-			tlsServer.Close()
+			closeTLS(tlsServer)
 			return
 		}
 		resp.Body.Close()
 
 		if req.Close || resp.Close || !isKeepAlive(req, resp) {
-			tlsServer.Close()
+			closeTLS(tlsServer)
 			return
 		}
 	}
+}
+
+func closeTLS(c *tls.Conn) {
+	if c == nil {
+		return
+	}
+	// Close the underlying net.Conn directly to avoid close_notify waits on pipes/tests.
+	_ = c.NetConn().Close()
 }
 
 func (h *coreHandler) applyInject(ctx context.Context, req *http.Request) error {
