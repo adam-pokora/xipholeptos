@@ -20,9 +20,9 @@ const (
 
 // ClientAuthConfig configures short-lived client token issuance and proxy validation.
 type ClientAuthConfig struct {
-	Enabled    bool                     `yaml:"enabled"`
-	Token      ClientTokenConfig        `yaml:"token"`
-	Bootstrap  []BootstrapAuthConfig    `yaml:"bootstrap"`
+	Enabled   bool                  `yaml:"enabled"`
+	Token     ClientTokenConfig     `yaml:"token"`
+	Bootstrap []BootstrapAuthConfig `yaml:"bootstrap"`
 }
 
 // ClientTokenConfig configures opaque xip_ token lifetime and proxy header.
@@ -34,26 +34,26 @@ type ClientTokenConfig struct {
 
 // BootstrapAuthConfig selects a BootstrapAuthenticator backend.
 type BootstrapAuthConfig struct {
-	Type     string            `yaml:"type"` // kubernetes_sa_jwt | mtls | unix_peercred
-	Audience string            `yaml:"audience"`
-	Issuer   string            `yaml:"issuer"`
-	JWKSURL  string            `yaml:"jwks_url"`
+	Type     string `yaml:"type"` // kubernetes_sa_jwt | mtls | unix_peercred
+	Audience string `yaml:"audience"`
+	Issuer   string `yaml:"issuer"`
+	JWKSURL  string `yaml:"jwks_url"`
 	// Mapping for mtls: "cn" or "spiffe" (SPIFFE URI SAN).
 	IdentityField string `yaml:"identity_field"`
 }
 
 // CredentialProviderConfig configures the pluggable secret backend (pca-vault KV v2).
 type CredentialProviderConfig struct {
-	Type            string                     `yaml:"type"`
-	BaseURL         string                     `yaml:"base_url"`
-	PathTemplate    string                     `yaml:"path_template"`
-	Auth            CredentialAuthConfig       `yaml:"auth"`
-	TLS             CredentialTLSConfig        `yaml:"tls"`
-	Timeout         Milliseconds               `yaml:"timeout_ms"`
-	SecretField     string                     `yaml:"secret_field"`
-	ExpiresAtField  string                     `yaml:"expires_at_field"`
-	Cache           CredentialCacheConfig      `yaml:"cache"`
-	RenewSelf       bool                       `yaml:"renew_self"`
+	Type           string                `yaml:"type"`
+	BaseURL        string                `yaml:"base_url"`
+	PathTemplate   string                `yaml:"path_template"`
+	Auth           CredentialAuthConfig  `yaml:"auth"`
+	TLS            CredentialTLSConfig   `yaml:"tls"`
+	Timeout        Milliseconds          `yaml:"timeout_ms"`
+	SecretField    string                `yaml:"secret_field"`
+	ExpiresAtField string                `yaml:"expires_at_field"`
+	Cache          CredentialCacheConfig `yaml:"cache"`
+	RenewSelf      bool                  `yaml:"renew_self"`
 }
 
 // CredentialAuthConfig holds Vault token presentation settings.
@@ -83,9 +83,9 @@ type UpstreamPolicyConfig struct {
 
 // ClientConfig binds a client_id to allowed upstreams and optional policy override.
 type ClientConfig struct {
-	ID                string              `yaml:"id"`
-	AllowedUpstreams  []string            `yaml:"allowed_upstreams"`
-	UpstreamPolicy    UpstreamPolicyMode  `yaml:"upstream_policy"`
+	ID               string             `yaml:"id"`
+	AllowedUpstreams []string           `yaml:"allowed_upstreams"`
+	UpstreamPolicy   UpstreamPolicyMode `yaml:"upstream_policy"`
 }
 
 // UpstreamConfig describes credential + inject rules for a destination family.

@@ -15,25 +15,47 @@ import (
 
 	"golang.org/x/net/http2"
 
+	"xipholeptos/internal/auth/clienttoken"
+	"xipholeptos/internal/auth/proxyauth"
 	"xipholeptos/internal/config"
 	"xipholeptos/internal/filter"
 	"xipholeptos/internal/logging"
 	"xipholeptos/internal/metrics"
+	"xipholeptos/internal/store"
 )
 
 // Server owns the lifecycle of the HTTP proxy listener.
 type Server struct {
-	cfg        *config.Config
-	matcher    *filter.Matcher
-	logger     logging.Logger
-	httpServer *http.Server
-	forwarder  *forwarder
-	metrics    *metrics.Recorder
-	adminSrv   *http.Server
+	cfg           *config.Config
+	matcher       *filter.Matcher
+	logger        logging.Logger
+	httpServer    *http.Server
+	forwarder     *forwarder
+	metrics       *metrics.Recorder
+	adminSrv      *http.Server
+	tokens        *clienttoken.Service
+	adminRegister func(*http.ServeMux)
+}
+
+// Option configures optional Server dependencies.
+type Option func(*Server)
+
+// WithTokenService enables per-client proxy authentication (407 on failure).
+func WithTokenService(tokens *clienttoken.Service) Option {
+	return func(s *Server) {
+		s.tokens = tokens
+	}
+}
+
+// WithAdminRegister adds routes to the admin mux (alongside /metrics).
+func WithAdminRegister(fn func(*http.ServeMux)) Option {
+	return func(s *Server) {
+		s.adminRegister = fn
+	}
 }
 
 // New constructs a proxy Server from configuration, matcher, and logger.
-func New(cfg *config.Config, matcher *filter.Matcher, logger logging.Logger) (*Server, error) {
+func New(cfg *config.Config, matcher *filter.Matcher, logger logging.Logger, opts ...Option) (*Server, error) {
 	if cfg == nil {
 		return nil, errors.New("config is required")
 	}
@@ -56,11 +78,24 @@ func New(cfg *config.Config, matcher *filter.Matcher, logger logging.Logger) (*S
 		metricsRecorder = metrics.NewRecorder()
 	}
 
-	handler := &coreHandler{
+	s := &Server{
+		cfg:       cfg,
 		matcher:   matcher,
 		logger:    logger,
 		forwarder: forwarder,
 		metrics:   metricsRecorder,
+	}
+	for _, opt := range opts {
+		opt(s)
+	}
+
+	handler := &coreHandler{
+		matcher:      matcher,
+		logger:       logger,
+		forwarder:    forwarder,
+		metrics:      metricsRecorder,
+		tokens:       s.tokens,
+		authRequired: cfg.ClientAuth.Enabled && s.tokens != nil,
 	}
 
 	server := &http.Server{
@@ -75,14 +110,8 @@ func New(cfg *config.Config, matcher *filter.Matcher, logger logging.Logger) (*S
 		return nil, fmt.Errorf("configure http2: %w", err)
 	}
 
-	return &Server{
-		cfg:        cfg,
-		matcher:    matcher,
-		logger:     logger,
-		httpServer: server,
-		forwarder:  forwarder,
-		metrics:    metricsRecorder,
-	}, nil
+	s.httpServer = server
+	return s, nil
 }
 
 // Run starts the proxy server and blocks until the context is cancelled or an error occurs.
@@ -128,13 +157,23 @@ func (s *Server) Run(ctx context.Context) error {
 }
 
 type coreHandler struct {
-	matcher   *filter.Matcher
-	logger    logging.Logger
-	forwarder *forwarder
-	metrics   *metrics.Recorder
+	matcher      *filter.Matcher
+	logger       logging.Logger
+	forwarder    *forwarder
+	metrics      *metrics.Recorder
+	tokens       *clienttoken.Service
+	authRequired bool
 }
 
 func (h *coreHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.authRequired {
+		auth, ok := h.authenticate(w, r)
+		if !ok {
+			return
+		}
+		r = r.WithContext(WithClientAuth(r.Context(), auth))
+	}
+
 	if r.Method == http.MethodConnect {
 		h.handleConnect(w, r)
 		return
@@ -155,11 +194,9 @@ func (h *coreHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// WebSocket / HTTP upgrades are deferred in v1.
 	if isUpgradeRequest(r) {
-		if h.metrics != nil {
-			h.metrics.RecordHTTPAllowed()
-		}
-		h.handleUpgrade(w, r)
+		http.Error(w, "upgrade not supported", http.StatusNotImplemented)
 		return
 	}
 
@@ -168,6 +205,24 @@ func (h *coreHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.forwarder.handle(w, r)
+}
+
+func (h *coreHandler) authenticate(w http.ResponseWriter, r *http.Request) (ClientAuth, bool) {
+	plaintext, ok := proxyauth.ExtractToken(r.Header)
+	if !ok {
+		proxyauth.WriteUnauthorized(w, proxyauth.DefaultRealm)
+		return ClientAuth{}, false
+	}
+	meta, err := h.tokens.Validate(plaintext)
+	if err != nil {
+		proxyauth.WriteUnauthorized(w, proxyauth.DefaultRealm)
+		return ClientAuth{}, false
+	}
+	return ClientAuth{
+		ClientID:  meta.ClientID,
+		TokenHash: store.HashToken(plaintext),
+		ExpiresAt: meta.ExpiresAt,
+	}, true
 }
 
 func (h *coreHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
@@ -405,17 +460,23 @@ func resolveAddress(u *url.URL) (string, error) {
 }
 
 func (s *Server) startMetricsServer() {
-	if s.metrics == nil || !s.cfg.Metrics.Enabled {
+	needAdmin := (s.metrics != nil && s.cfg.Metrics.Enabled) || s.adminRegister != nil
+	if !needAdmin {
 		return
 	}
 	if s.cfg.Listen.AdminAddress == "" || s.cfg.Listen.AdminPort == 0 {
-		s.logger.Warn("metrics enabled but admin listener not configured")
+		s.logger.Warn("admin listener not configured")
 		return
 	}
 
 	addr := net.JoinHostPort(s.cfg.Listen.AdminAddress, strconv.Itoa(s.cfg.Listen.AdminPort))
 	mux := http.NewServeMux()
-	mux.Handle("/metrics", s.metrics.Handler())
+	if s.metrics != nil && s.cfg.Metrics.Enabled {
+		mux.Handle("/metrics", s.metrics.Handler())
+	}
+	if s.adminRegister != nil {
+		s.adminRegister(mux)
+	}
 
 	srv := &http.Server{
 		Addr:         addr,

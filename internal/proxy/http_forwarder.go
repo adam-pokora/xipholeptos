@@ -78,6 +78,9 @@ func (f *forwarder) handle(w http.ResponseWriter, r *http.Request) {
 	outReq.RequestURI = ""
 	outReq.Host = r.URL.Host
 	removeHopHeaders(outReq.Header)
+	// Always strip proxy auth hop headers before upstream (independent of inject strip_incoming).
+	outReq.Header.Del("Proxy-Authorization")
+	outReq.Header.Del("Proxy-Connection")
 	appendXForwardedFor(outReq.Header, r.RemoteAddr)
 
 	resp, err := f.transport.RoundTrip(outReq)
