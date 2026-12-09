@@ -56,7 +56,7 @@ func TestHandleConnectSuccess(t *testing.T) {
 		_, _ = conn.Write([]byte("pong"))
 	}()
 
-	matcher, err := filter.New(config.AllowlistConfig{Hosts: []string{listener.Addr().String()}})
+	matcher, err := filter.New(config.AllowlistConfig{Hosts: config.Hosts(listener.Addr().String())})
 	if err != nil {
 		t.Fatalf("filter: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestHandleConnectSuccess(t *testing.T) {
 }
 
 func TestHandleConnectDialFailure(t *testing.T) {
-	matcher, err := filter.New(config.AllowlistConfig{Hosts: []string{"127.0.0.1:1"}})
+	matcher, err := filter.New(config.AllowlistConfig{Hosts: config.Hosts("127.0.0.1:1")})
 	if err != nil {
 		t.Fatalf("filter: %v", err)
 	}
@@ -166,7 +166,7 @@ func TestNewConfiguresHTTP2(t *testing.T) {
 			Port:    3128,
 		},
 		Allowlist: config.AllowlistConfig{
-			Hosts: []string{"example.com"},
+			Hosts: config.Hosts("example.com"),
 		},
 	}
 
@@ -218,7 +218,7 @@ func TestHandleUpgradeWebSocket(t *testing.T) {
 		_, _ = conn.Write([]byte("ok"))
 	}()
 
-	matcher, err := filter.New(config.AllowlistConfig{Hosts: []string{listener.Addr().String()}})
+	matcher, err := filter.New(config.AllowlistConfig{Hosts: config.Hosts(listener.Addr().String())})
 	if err != nil {
 		t.Fatalf("filter: %v", err)
 	}

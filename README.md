@@ -37,9 +37,12 @@ parameters.
 See `config.example.yaml` for a complete, documented configuration. Key
 sections include:
 
-- `listen`: proxy and optional admin listener addresses/ports
-- `allowlist`: host rules, HTTP-specific path prefixes, optional regex matches
-- `https`: settings for optional TLS interception (disabled by default)
+- `listen`: proxy and optional admin listener addresses/ports (admin used for metrics and token APIs)
+- `allowlist`: host rules (optional per-host `mitm: false`), HTTP path prefixes, optional regex
+- `https`: MITM interception (`mitm_ca_cert_file` / `mitm_ca_key_file`, leaf TTL); disabled by default
+- `client_auth`: per-client short-lived `xip_` tokens (admin bootstrap authenticators)
+- `credential_provider`: pluggable pca-vault KV v2 fetch (`X-Vault-Token` file; optional transport mTLS)
+- `upstream_policy` / `clients` / `upstreams`: inject rules (bearer / static / query; body deferred)
 - `transport`: outbound dial/keepalive/idle connection settings
 - `tls`: TLS versions, cipher suites, and curves
 - `logging`: level (`debug|info|warn|error`) and format (`json|text`)
