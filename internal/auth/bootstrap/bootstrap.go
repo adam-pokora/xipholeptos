@@ -80,7 +80,13 @@ func New(cfg config.BootstrapAuthConfig) (Authenticator, error) {
 	case "mtls":
 		return NewMTLS(cfg.IdentityField), nil
 	case "kubernetes_sa_jwt":
-		return NewKubernetesSAJWT(cfg), nil
+		verifier, err := NewJWKSVerifier(cfg)
+		if err != nil {
+			return nil, err
+		}
+		a := NewKubernetesSAJWT(cfg)
+		a.Verifier = verifier.Verify
+		return a, nil
 	case "unix_peercred":
 		return NewUnixPeercred(), nil
 	default:

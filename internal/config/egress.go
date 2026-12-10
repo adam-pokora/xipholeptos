@@ -37,6 +37,10 @@ type BootstrapAuthConfig struct {
 	Audience string `yaml:"audience"`
 	Issuer   string `yaml:"issuer"`
 	JWKSURL  string `yaml:"jwks_url"`
+	// JWKSCAFile optionally pins the CA for jwks_url (e.g. the cluster CA).
+	JWKSCAFile string `yaml:"jwks_ca_file"`
+	// JWKSTokenFile optionally supplies a bearer token for fetching jwks_url.
+	JWKSTokenFile string `yaml:"jwks_token_file"`
 	// Mapping for mtls: "cn" or "spiffe" (SPIFFE URI SAN).
 	IdentityField string `yaml:"identity_field"`
 }
@@ -164,12 +168,13 @@ func validateEgress(cfg *Config) error {
 			return fmt.Errorf("client_auth.enabled requires at least one bootstrap authenticator")
 		}
 		for i, b := range cfg.ClientAuth.Bootstrap {
-			switch strings.ToLower(strings.TrimSpace(b.Type)) {
-			case "kubernetes_sa_jwt", "mtls", "unix_peercred":
-			default:
-				return fmt.Errorf("client_auth.bootstrap[%d]: unsupported type %q", i, b.Type)
+			if err := validateBootstrap(b, cfg.Listen, hasAdminTCP, hasAdminUnix); err != nil {
+				return fmt.Errorf("client_auth.bootstrap[%d]: %w", i, err)
 			}
 		}
+	}
+	if err := validateAdminTLS(cfg.Listen.AdminTLS); err != nil {
+		return err
 	}
 
 	if cfg.HTTPS.MITMEnabled {
@@ -252,6 +257,67 @@ func validateEgress(cfg *Config) error {
 		}
 	}
 
+	return nil
+}
+
+func validateBootstrap(b BootstrapAuthConfig, listen ListenConfig, hasAdminTCP, hasAdminUnix bool) error {
+	switch strings.ToLower(strings.TrimSpace(b.Type)) {
+	case "kubernetes_sa_jwt":
+		if b.Issuer == "" || b.Audience == "" || b.JWKSURL == "" {
+			return fmt.Errorf("kubernetes_sa_jwt requires issuer, audience and jwks_url")
+		}
+		u, err := url.Parse(b.JWKSURL)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return fmt.Errorf("kubernetes_sa_jwt jwks_url must be an https URL")
+		}
+		for _, path := range []string{b.JWKSCAFile, b.JWKSTokenFile} {
+			if path == "" {
+				continue
+			}
+			if _, err := os.Stat(path); err != nil {
+				return fmt.Errorf("kubernetes_sa_jwt file %q: %w", path, err)
+			}
+		}
+	case "mtls":
+		if !hasAdminTCP {
+			return fmt.Errorf("mtls requires the TCP admin listener (listen.admin_address/admin_port)")
+		}
+		if !listen.AdminTLS.Enabled() || listen.AdminTLS.ClientCAFile == "" {
+			return fmt.Errorf("mtls requires listen.admin_tls.cert_file, key_file and client_ca_file")
+		}
+		switch strings.ToLower(strings.TrimSpace(b.IdentityField)) {
+		case "", "cn", "spiffe":
+		default:
+			return fmt.Errorf("mtls identity_field must be cn or spiffe, got %q", b.IdentityField)
+		}
+	case "unix_peercred":
+		if !hasAdminUnix {
+			return fmt.Errorf("unix_peercred requires listen.admin_unix_socket")
+		}
+	default:
+		return fmt.Errorf("unsupported type %q", b.Type)
+	}
+	return nil
+}
+
+func validateAdminTLS(t AdminTLSConfig) error {
+	if !t.Enabled() {
+		if t.ClientCAFile != "" {
+			return fmt.Errorf("listen.admin_tls.client_ca_file requires cert_file and key_file")
+		}
+		return nil
+	}
+	if t.CertFile == "" || t.KeyFile == "" {
+		return fmt.Errorf("listen.admin_tls requires both cert_file and key_file")
+	}
+	for _, path := range []string{t.CertFile, t.KeyFile, t.ClientCAFile} {
+		if path == "" {
+			continue
+		}
+		if _, err := os.Stat(path); err != nil {
+			return fmt.Errorf("listen.admin_tls file %q: %w", path, err)
+		}
+	}
 	return nil
 }
 
@@ -346,6 +412,18 @@ func normalizeEgress(cfg *Config) {
 	cfg.HTTPS.MITMCACertFile = strings.TrimSpace(cfg.HTTPS.MITMCACertFile)
 	cfg.HTTPS.MITMCAKeyFile = strings.TrimSpace(cfg.HTTPS.MITMCAKeyFile)
 	cfg.Listen.AdminUnixSocket = strings.TrimSpace(cfg.Listen.AdminUnixSocket)
+	cfg.Listen.AdminTLS.CertFile = strings.TrimSpace(cfg.Listen.AdminTLS.CertFile)
+	cfg.Listen.AdminTLS.KeyFile = strings.TrimSpace(cfg.Listen.AdminTLS.KeyFile)
+	cfg.Listen.AdminTLS.ClientCAFile = strings.TrimSpace(cfg.Listen.AdminTLS.ClientCAFile)
+	for i := range cfg.ClientAuth.Bootstrap {
+		b := &cfg.ClientAuth.Bootstrap[i]
+		b.Type = strings.ToLower(strings.TrimSpace(b.Type))
+		b.Audience = strings.TrimSpace(b.Audience)
+		b.Issuer = strings.TrimSpace(b.Issuer)
+		b.JWKSURL = strings.TrimSpace(b.JWKSURL)
+		b.JWKSCAFile = strings.TrimSpace(b.JWKSCAFile)
+		b.JWKSTokenFile = strings.TrimSpace(b.JWKSTokenFile)
+	}
 
 	cfg.CredentialProvider.Type = strings.TrimSpace(cfg.CredentialProvider.Type)
 	cfg.CredentialProvider.BaseURL = strings.TrimSpace(cfg.CredentialProvider.BaseURL)

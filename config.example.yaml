@@ -6,7 +6,11 @@ listen:
   # Admin listener: metrics + client token issue/management
   admin_address: 127.0.0.1
   admin_port: 9090
-  # admin_unix_socket: /var/run/xipholeptos/admin.sock
+  # admin_unix_socket: /var/run/xipholeptos/admin.sock   # required for unix_peercred
+  # admin_tls:                                         # required (with client_ca_file) for mtls
+  #   cert_file: /etc/xipholeptos/admin.crt
+  #   key_file: /etc/xipholeptos/admin.key
+  #   client_ca_file: /etc/xipholeptos/admin-clients-ca.pem
 
 allowlist:
   hosts:
@@ -63,9 +67,13 @@ client_auth:
   bootstrap:
     # - type: kubernetes_sa_jwt
     #   audience: xipholeptos
-    # - type: mtls
+    #   issuer: https://kubernetes.default.svc
+    #   jwks_url: https://kubernetes.default.svc/openid/v1/jwks
+    #   jwks_ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    #   jwks_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    # - type: mtls            # needs listen.admin_tls.client_ca_file
     #   identity_field: spiffe
-    # - type: unix_peercred
+    # - type: unix_peercred   # needs listen.admin_unix_socket
 
 # pca-vault KV v2 credential provider (TLS + X-Vault-Token; optional transport mTLS)
 # One Vault token for the process; Vault ACL bounds readable paths.
@@ -112,3 +120,4 @@ upstream_policy:
 #           type: bearer
 #           header: Authorization
 #           strip_incoming: true
+#           # allow_plaintext: false   # http:// matches are refused unless true

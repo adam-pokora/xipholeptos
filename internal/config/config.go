@@ -36,6 +36,20 @@ type ListenConfig struct {
 	AdminAddress    string `yaml:"admin_address"`
 	AdminPort       int    `yaml:"admin_port"`
 	AdminUnixSocket string `yaml:"admin_unix_socket"`
+	// AdminTLS serves the TCP admin listener over TLS; required for mtls bootstrap.
+	AdminTLS AdminTLSConfig `yaml:"admin_tls"`
+}
+
+// AdminTLSConfig configures TLS (and optional client cert verification) on the admin TCP listener.
+type AdminTLSConfig struct {
+	CertFile     string `yaml:"cert_file"`
+	KeyFile      string `yaml:"key_file"`
+	ClientCAFile string `yaml:"client_ca_file"`
+}
+
+// Enabled reports whether a server certificate is configured.
+func (a AdminTLSConfig) Enabled() bool {
+	return a.CertFile != "" || a.KeyFile != ""
 }
 
 // AllowlistConfig defines the URL rules permitted by the proxy.

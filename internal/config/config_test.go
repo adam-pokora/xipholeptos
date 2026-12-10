@@ -198,6 +198,8 @@ client_auth:
   bootstrap:
     - type: kubernetes_sa_jwt
       audience: xipholeptos
+      issuer: https://kubernetes.default.svc
+      jwks_url: https://kubernetes.default.svc/openid/v1/jwks
 `)
 	cfg, err := config.Load(path)
 	if err != nil {
@@ -208,6 +210,49 @@ client_auth:
 	}
 	if cfg.ClientAuth.Token.TTL.Duration() != 5*time.Minute {
 		t.Fatalf("ttl=%v", cfg.ClientAuth.Token.TTL.Duration())
+	}
+}
+
+func TestBootstrapTransportRequirements(t *testing.T) {
+	dir := t.TempDir()
+	cert := filepath.Join(dir, "admin.crt")
+	if err := os.WriteFile(cert, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tcp := `{admin_address: 127.0.0.1, admin_port: 9090}`
+	cases := []struct {
+		name      string
+		listen    string
+		bootstrap string
+		wantErr   string
+	}{
+		{"jwt without jwks", tcp, `{type: kubernetes_sa_jwt, audience: x}`, "requires issuer, audience and jwks_url"},
+		{"jwt plaintext jwks", tcp, `{type: kubernetes_sa_jwt, audience: x, issuer: y, jwks_url: "http://k/jwks"}`, "https"},
+		{"mtls without admin tls", tcp, `{type: mtls}`, "admin_tls"},
+		{"mtls without client ca",
+			`{admin_address: 127.0.0.1, admin_port: 9090, admin_tls: {cert_file: "` + cert + `", key_file: "` + cert + `"}}`,
+			`{type: mtls}`, "client_ca_file"},
+		{"mtls ok",
+			`{admin_address: 127.0.0.1, admin_port: 9090, admin_tls: {cert_file: "` + cert + `", key_file: "` + cert + `", client_ca_file: "` + cert + `"}}`,
+			`{type: mtls, identity_field: spiffe}`, ""},
+		{"peercred without socket", tcp, `{type: unix_peercred}`, "admin_unix_socket"},
+		{"peercred ok", `{admin_unix_socket: /tmp/xip.sock}`, `{type: unix_peercred}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := "listen: " + tc.listen + "\nallowlist:\n  hosts: [example.com]\nclient_auth:\n  enabled: true\n  token:\n    ttl: 5m\n  bootstrap: [" + tc.bootstrap + "]\n"
+			path := writeTemp(t, "cfg.yaml", doc)
+			_, err := config.Load(path)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Load: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err=%v want %q", err, tc.wantErr)
+			}
+		})
 	}
 }
 

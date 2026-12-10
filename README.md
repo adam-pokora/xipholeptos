@@ -55,6 +55,35 @@ sections include:
 Environment variables may override configuration values using the `XIPHOLEPTOS_*`
 prefix (see `internal/config` for details).
 
+### Client tokens and the admin listener
+
+Clients obtain a token from the admin listener and send it to the proxy as
+`Proxy-Authorization: Bearer xip_…` (or Basic with the token as password).
+Bootstrap authenticators and the transport each needs:
+
+- `kubernetes_sa_jwt`: `Authorization: Bearer <projected SA JWT>`; verified against
+  `jwks_url` (https, optional `jwks_ca_file` / `jwks_token_file`), `issuer` and `audience`.
+  client_id is the JWT `sub` (`system:serviceaccount:<ns>:<name>`).
+- `mtls`: requires `listen.admin_tls` with `client_ca_file`; client_id is the cert CN or SPIFFE URI.
+  The admin listener requests but does not require a client cert, so JWT callers can share it.
+- `unix_peercred`: requires `listen.admin_unix_socket` (mode 0660); client_id is `uid:<uid>`.
+
+Admin token API (callers may only act on their own client_id):
+
+- `POST /v1/tokens`, `POST /v1/clients/{client_id}/tokens`: issue (returns `id`, `token`, `expires_at`)
+- `GET /v1/clients/{client_id}/tokens`: list unexpired tokens (ids only, never plaintext)
+- `DELETE /v1/clients/{client_id}/tokens/{id}`: revoke
+
+Expired token hashes are purged every minute.
+
+### Injection policy
+
+- Clients not listed in `clients[]` (and all traffic when `client_auth` is off) get no
+  upstream credentials; `upstream_policy` then decides passthrough versus 403.
+- A rule that matches an `http://` request is refused (403) unless it sets `inject.allow_plaintext: true`.
+- No matching rule under `deny_unmatched` / `require_upstream_rule`: 403. Credential provider
+  unreachable, sealed or 5xx: 503. Secret denied, missing or empty: 502. Upstream 401 is passed through.
+
 ## Metrics
 
 When `metrics.enabled` is `true` and an admin listener is configured, Xipholeptos
