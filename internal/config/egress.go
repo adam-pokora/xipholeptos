@@ -25,11 +25,10 @@ type ClientAuthConfig struct {
 	Bootstrap []BootstrapAuthConfig `yaml:"bootstrap"`
 }
 
-// ClientTokenConfig configures opaque xip_ token lifetime and proxy header.
+// ClientTokenConfig configures opaque xip_ token lifetime. Tokens are always
+// presented in Proxy-Authorization (Bearer, or Basic with the token as password).
 type ClientTokenConfig struct {
-	TTL    Duration `yaml:"ttl"`
-	Header string   `yaml:"header"`
-	Scheme string   `yaml:"scheme"`
+	TTL Duration `yaml:"ttl"`
 }
 
 // BootstrapAuthConfig selects a BootstrapAuthenticator backend.
@@ -127,9 +126,7 @@ type UpstreamInjectConfig struct {
 func defaultClientAuthConfig() ClientAuthConfig {
 	return ClientAuthConfig{
 		Token: ClientTokenConfig{
-			TTL:    Duration(5 * time.Minute),
-			Header: "Proxy-Authorization",
-			Scheme: "Bearer",
+			TTL: Duration(5 * time.Minute),
 		},
 	}
 }
@@ -172,12 +169,6 @@ func validateEgress(cfg *Config) error {
 			default:
 				return fmt.Errorf("client_auth.bootstrap[%d]: unsupported type %q", i, b.Type)
 			}
-		}
-		if strings.TrimSpace(cfg.ClientAuth.Token.Header) == "" {
-			cfg.ClientAuth.Token.Header = "Proxy-Authorization"
-		}
-		if strings.TrimSpace(cfg.ClientAuth.Token.Scheme) == "" {
-			cfg.ClientAuth.Token.Scheme = "Bearer"
 		}
 	}
 
@@ -355,9 +346,6 @@ func normalizeEgress(cfg *Config) {
 	cfg.HTTPS.MITMCACertFile = strings.TrimSpace(cfg.HTTPS.MITMCACertFile)
 	cfg.HTTPS.MITMCAKeyFile = strings.TrimSpace(cfg.HTTPS.MITMCAKeyFile)
 	cfg.Listen.AdminUnixSocket = strings.TrimSpace(cfg.Listen.AdminUnixSocket)
-
-	cfg.ClientAuth.Token.Header = strings.TrimSpace(cfg.ClientAuth.Token.Header)
-	cfg.ClientAuth.Token.Scheme = strings.TrimSpace(cfg.ClientAuth.Token.Scheme)
 
 	cfg.CredentialProvider.Type = strings.TrimSpace(cfg.CredentialProvider.Type)
 	cfg.CredentialProvider.BaseURL = strings.TrimSpace(cfg.CredentialProvider.BaseURL)

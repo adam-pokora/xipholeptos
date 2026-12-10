@@ -57,10 +57,9 @@ metrics:
 # Short-lived per-client proxy tokens (admin listener issues; proxy validates → 407)
 client_auth:
   enabled: false
+  # Tokens are sent as Proxy-Authorization: Bearer xip_… or Basic user:xip_…
   token:
     ttl: 5m
-    header: Proxy-Authorization
-    scheme: Bearer
   bootstrap:
     # - type: kubernetes_sa_jwt
     #   audience: xipholeptos
