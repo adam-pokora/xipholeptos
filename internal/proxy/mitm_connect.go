@@ -137,8 +137,9 @@ func (h *coreHandler) handleConnectMITM(w http.ResponseWriter, r *http.Request, 
 		outReq.Header.Del("Proxy-Connection")
 
 		if err := h.applyInject(r.Context(), outReq); err != nil {
-			h.logger.Warn("inject failed", "error", err)
-			writeMITMError(tlsServer, http.StatusForbidden, "blocked by policy")
+			status, msg := injectErrorStatus(err)
+			h.logger.Warn("inject failed", "status", status, "error", err)
+			writeMITMError(tlsServer, status, msg)
 			closeTLS(tlsServer)
 			return
 		}
@@ -201,6 +202,19 @@ func (h *coreHandler) applyInject(ctx context.Context, req *http.Request) error 
 		return err
 	}
 	return inject.Apply(req, res.Inject, cred.Secret)
+}
+
+// injectErrorStatus maps an applyInject error to a client status and a generic body
+// (provider error text is never echoed to clients).
+func injectErrorStatus(err error) (int, string) {
+	switch {
+	case errors.Is(err, inject.ErrPolicyDenied):
+		return http.StatusForbidden, "blocked by policy"
+	case errors.Is(err, credstore.ErrUnavailable):
+		return http.StatusServiceUnavailable, "credential provider unavailable"
+	default:
+		return http.StatusBadGateway, "credential unavailable"
+	}
 }
 
 func authorityHostPort(authority string) string {

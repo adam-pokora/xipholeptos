@@ -120,6 +120,8 @@ type UpstreamInjectConfig struct {
 	Header        string `yaml:"header"`
 	Param         string `yaml:"param"`
 	StripIncoming bool   `yaml:"strip_incoming"`
+	// AllowPlaintext permits injecting into http:// requests; otherwise such requests are refused.
+	AllowPlaintext bool `yaml:"allow_plaintext"`
 }
 
 func defaultClientAuthConfig() ClientAuthConfig {

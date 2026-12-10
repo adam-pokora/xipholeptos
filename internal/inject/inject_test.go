@@ -1,6 +1,7 @@
 package inject_test
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"testing"
@@ -59,6 +60,65 @@ func TestMatchAndApply(t *testing.T) {
 	}
 	if req2.URL.Query().Get("access_token") != "tok" {
 		t.Fatalf("query=%s", req2.URL.RawQuery)
+	}
+}
+
+func vendorConfig(policy config.UpstreamPolicyMode, allowPlaintext bool) *config.Config {
+	return &config.Config{
+		UpstreamPolicy: config.UpstreamPolicyConfig{Default: policy},
+		Clients:        []config.ClientConfig{{ID: "svc", AllowedUpstreams: []string{"vendor"}}},
+		Upstreams: []config.UpstreamConfig{{
+			ID:         "vendor",
+			Credential: config.UpstreamCredential{CredentialID: "saas/vendor"},
+			Rules: []config.UpstreamRuleConfig{{
+				Match:  config.UpstreamMatchConfig{URL: `^https?://api\.example/.*`},
+				Inject: config.UpstreamInjectConfig{Type: "bearer", AllowPlaintext: allowPlaintext},
+			}},
+		}},
+	}
+}
+
+func TestUnlistedClientGetsNoUpstreams(t *testing.T) {
+	u, _ := url.Parse("https://api.example/v1")
+
+	eng, err := inject.New(vendorConfig(config.UpstreamPolicyPassthroughAllowlisted, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"stranger", ""} {
+		res, err := eng.Match(id, http.MethodGet, u)
+		if err != nil || res.Matched {
+			t.Fatalf("client %q: res=%+v err=%v; want unmatched passthrough", id, res, err)
+		}
+	}
+
+	eng, err = inject.New(vendorConfig(config.UpstreamPolicyDenyUnmatched, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Match("stranger", http.MethodGet, u); !errors.Is(err, inject.ErrPolicyDenied) {
+		t.Fatalf("err=%v want ErrPolicyDenied", err)
+	}
+}
+
+func TestPlaintextInjectRefusedUnlessAllowed(t *testing.T) {
+	u, _ := url.Parse("http://api.example/v1")
+
+	eng, err := inject.New(vendorConfig(config.UpstreamPolicyPassthroughAllowlisted, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.Match("svc", http.MethodGet, u); !errors.Is(err, inject.ErrPolicyDenied) {
+		t.Fatalf("err=%v want ErrPolicyDenied", err)
+	}
+
+	eng, err = inject.New(vendorConfig(config.UpstreamPolicyPassthroughAllowlisted, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := eng.Match("svc", http.MethodGet, u)
+	if err != nil || !res.Matched {
+		t.Fatalf("res=%+v err=%v; want match with allow_plaintext", res, err)
 	}
 }
 

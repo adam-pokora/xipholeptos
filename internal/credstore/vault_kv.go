@@ -219,7 +219,7 @@ func (f *VaultKVv2Fetcher) StartRenewSelfLoop(ctx context.Context, logf func(str
 func (f *VaultKVv2Fetcher) Fetch(ctx context.Context, ref Ref) (Credential, error) {
 	path, err := expandPathTemplate(f.pathTemplate, ref)
 	if err != nil {
-		return Credential{}, err
+		return Credential{}, fmt.Errorf("%w: %v", ErrCredential, err)
 	}
 	field := f.secretField
 	if strings.TrimSpace(ref.SecretField) != "" {
@@ -249,25 +249,28 @@ func (f *VaultKVv2Fetcher) Fetch(ctx context.Context, ref Ref) (Credential, erro
 func (f *VaultKVv2Fetcher) fetchOnce(ctx context.Context, path, secretField string) (Credential, error) {
 	token, err := f.tokens.Token()
 	if err != nil {
-		return Credential{}, fmt.Errorf("vault token: %w", err)
+		return Credential{}, fmt.Errorf("%w: vault token: %v", ErrUnavailable, err)
 	}
 	u := f.baseURL + path
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return Credential{}, err
+		return Credential{}, fmt.Errorf("%w: %v", ErrCredential, err)
 	}
 	req.Header.Set(f.authHeader, token)
 	resp, err := f.client.Do(req)
 	if err != nil {
-		return Credential{}, err
+		return Credential{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
-		return Credential{}, err
+		return Credential{}, fmt.Errorf("%w: read vault response: %v", ErrUnavailable, err)
+	}
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		return Credential{}, fmt.Errorf("%w: vault status %d", ErrUnavailable, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return Credential{}, fmt.Errorf("vault status %d", resp.StatusCode)
+		return Credential{}, fmt.Errorf("%w: vault status %d", ErrCredential, resp.StatusCode)
 	}
 	var envelope struct {
 		Data *struct {
@@ -278,18 +281,18 @@ func (f *VaultKVv2Fetcher) fetchOnce(ctx context.Context, path, secretField stri
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &envelope); err != nil {
-		return Credential{}, fmt.Errorf("decode vault response: %w", err)
+		return Credential{}, fmt.Errorf("%w: decode vault response: %v", ErrCredential, err)
 	}
 	if envelope.Data == nil || envelope.Data.Data == nil {
-		return Credential{}, errors.New("vault data.data is nil (missing or destroyed)")
+		return Credential{}, fmt.Errorf("%w: vault data.data is nil (missing or destroyed)", ErrCredential)
 	}
 	raw, ok := envelope.Data.Data[secretField]
 	if !ok {
-		return Credential{}, fmt.Errorf("secret field %q missing", secretField)
+		return Credential{}, fmt.Errorf("%w: secret field %q missing", ErrCredential, secretField)
 	}
 	secret, ok := raw.(string)
 	if !ok || strings.TrimSpace(secret) == "" {
-		return Credential{}, errors.New("secret field is empty or not a string")
+		return Credential{}, fmt.Errorf("%w: secret field is empty or not a string", ErrCredential)
 	}
 	cred := Credential{Secret: secret}
 	if envelope.Data.Metadata != nil {

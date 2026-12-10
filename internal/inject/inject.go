@@ -1,6 +1,7 @@
 package inject
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -95,7 +96,14 @@ func New(cfg *config.Config) (*Engine, error) {
 	return e, nil
 }
 
+var (
+	// ErrPolicyDenied means the request is refused by inject policy (maps to 403).
+	ErrPolicyDenied = errors.New("blocked by inject policy")
+)
+
 // Match finds the first inject rule for clientID against method+URL.
+// Clients not listed in clients[] (including the anonymous client when
+// client_auth is off) have no allowed upstreams.
 func (e *Engine) Match(clientID, method string, u *url.URL) (Result, error) {
 	if e == nil || u == nil {
 		return Result{}, nil
@@ -112,10 +120,8 @@ func (e *Engine) Match(clientID, method string, u *url.URL) (Result, error) {
 	}
 
 	for _, up := range e.upstreams {
-		if allowed != nil {
-			if _, ok := allowed[up.id]; !ok {
-				continue
-			}
+		if _, ok := allowed[up.id]; !ok {
+			continue
 		}
 		for _, rule := range up.rules {
 			if len(rule.methods) > 0 {
@@ -125,6 +131,9 @@ func (e *Engine) Match(clientID, method string, u *url.URL) (Result, error) {
 			}
 			if !rule.url.MatchString(full) {
 				continue
+			}
+			if !strings.EqualFold(u.Scheme, "https") && !rule.inject.AllowPlaintext {
+				return Result{}, fmt.Errorf("%w: upstream %s rule matched plaintext %s request without allow_plaintext", ErrPolicyDenied, up.id, u.Scheme)
 			}
 			return Result{
 				UpstreamID:   up.id,
@@ -139,7 +148,7 @@ func (e *Engine) Match(clientID, method string, u *url.URL) (Result, error) {
 
 	switch policy {
 	case config.UpstreamPolicyDenyUnmatched, config.UpstreamPolicyRequireUpstreamRule:
-		return Result{}, fmt.Errorf("no upstream inject rule matched")
+		return Result{}, fmt.Errorf("%w: no upstream inject rule matched", ErrPolicyDenied)
 	default:
 		return Result{Matched: false}, nil
 	}

@@ -2,7 +2,15 @@ package credstore
 
 import (
 	"context"
+	"errors"
 	"time"
+)
+
+var (
+	// ErrUnavailable marks transient provider failures (network, Vault 5xx/429, unreadable token).
+	ErrUnavailable = errors.New("credential provider unavailable")
+	// ErrCredential marks a definitive lookup failure (denied, missing, empty or malformed secret).
+	ErrCredential = errors.New("credential lookup failed")
 )
 
 // Ref identifies a secret to fetch from the credential provider.

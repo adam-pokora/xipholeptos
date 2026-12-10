@@ -86,15 +86,16 @@ func (f *forwarder) handle(w http.ResponseWriter, r *http.Request) {
 
 	if f.injectApply != nil {
 		if err := f.injectApply(r.Context(), outReq); err != nil {
-			f.logger.Warn("inject failed", "error", err)
-			http.Error(w, "blocked by policy", http.StatusForbidden)
+			status, msg := injectErrorStatus(err)
+			f.logger.Warn("inject failed", "status", status, "error", err)
+			http.Error(w, msg, status)
 			return
 		}
 	}
 
 	resp, err := f.transport.RoundTrip(outReq)
 	if err != nil {
-		f.logger.Error("forward request failed", "method", r.Method, "url", r.URL.String(), "error", err)
+		f.logger.Error("forward request failed", "method", r.Method, "url", logging.RedactURL(r.URL).String(), "error", err)
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		return
 	}

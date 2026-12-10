@@ -47,7 +47,7 @@ func New(opts Options) (Logger, error) {
 		return nil, fmt.Errorf("unsupported log format %q", opts.Format)
 	}
 
-	return slog.New(handler), nil
+	return slog.New(NewRedactingHandler(handler)), nil
 }
 
 func parseLevel(value string) (slog.Leveler, error) {

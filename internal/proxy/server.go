@@ -389,7 +389,7 @@ func sendConnectEstablished(buf *bufio.ReadWriter) error {
 func (h *coreHandler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	address, err := resolveAddress(r.URL)
 	if err != nil {
-		h.logger.Warn("upgrade address resolution failed", "url", r.URL.String(), "error", err)
+		h.logger.Warn("upgrade address resolution failed", "url", logging.RedactURL(r.URL).String(), "error", err)
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
