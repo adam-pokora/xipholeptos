@@ -12,7 +12,7 @@ import (
 	"xipholeptos/internal/store"
 )
 
-// TokenAPI serves client token issuance on the admin listener.
+// TokenAPI serves client token issuance and management on the admin listener.
 type TokenAPI struct {
 	Tokens    *clienttoken.Service
 	Bootstrap *bootstrap.Chain
@@ -22,6 +22,7 @@ type TokenAPI struct {
 }
 
 type issueResponse struct {
+	ID        string    `json:"id"`
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expires_at"`
 	ClientID  string    `json:"client_id"`
@@ -31,43 +32,76 @@ type issueResponse struct {
 func (a *TokenAPI) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/clients/{client_id}/tokens", a.handleIssue)
 	mux.HandleFunc("POST /v1/tokens", a.handleIssueSelf)
+	mux.HandleFunc("GET /v1/clients/{client_id}/tokens", a.handleList)
+	mux.HandleFunc("DELETE /v1/clients/{client_id}/tokens/{id}", a.handleRevoke)
 }
 
 func (a *TokenAPI) handleIssue(w http.ResponseWriter, r *http.Request) {
-	clientID := strings.TrimSpace(r.PathValue("client_id"))
-	a.issueFor(w, r, clientID, true)
+	clientID, ok := a.authorize(w, r, strings.TrimSpace(r.PathValue("client_id")))
+	if ok {
+		a.issue(w, clientID)
+	}
 }
 
 func (a *TokenAPI) handleIssueSelf(w http.ResponseWriter, r *http.Request) {
-	a.issueFor(w, r, "", false)
+	clientID, ok := a.authorize(w, r, "")
+	if ok {
+		a.issue(w, clientID)
+	}
 }
 
-func (a *TokenAPI) issueFor(w http.ResponseWriter, r *http.Request, pathClientID string, pathRequired bool) {
+func (a *TokenAPI) handleList(w http.ResponseWriter, r *http.Request) {
+	clientID, ok := a.authorize(w, r, strings.TrimSpace(r.PathValue("client_id")))
+	if !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(struct {
+		Tokens []clienttoken.TokenInfo `json:"tokens"`
+	}{Tokens: a.Tokens.List(clientID)})
+}
+
+func (a *TokenAPI) handleRevoke(w http.ResponseWriter, r *http.Request) {
+	clientID, ok := a.authorize(w, r, strings.TrimSpace(r.PathValue("client_id")))
+	if !ok {
+		return
+	}
+	if err := a.Tokens.RevokeID(clientID, r.PathValue("id")); err != nil {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// authorize authenticates the caller and returns the client_id it may act for.
+// Callers may only act on their own client_id; pathClientID "" means "self".
+func (a *TokenAPI) authorize(w http.ResponseWriter, r *http.Request, pathClientID string) (string, bool) {
 	if a.Bootstrap == nil || a.Tokens == nil {
 		http.Error(w, "token API unavailable", http.StatusServiceUnavailable)
-		return
+		return "", false
 	}
 	callerID, err := a.Bootstrap.Authenticate(r.Context(), r)
 	if err != nil {
+		if a.Logger != nil {
+			a.Logger.Info("admin bootstrap auth failed", "path", r.URL.Path, "error", err)
+		}
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
+		return "", false
 	}
-	clientID := pathClientID
-	if !pathRequired || clientID == "" {
-		clientID = callerID
-	}
-	if clientID != callerID {
-		// Callers may only mint for their own client_id.
+	if pathClientID != "" && pathClientID != callerID {
 		http.Error(w, "forbidden", http.StatusForbidden)
-		return
+		return "", false
 	}
 	if a.AllowedClients != nil {
-		if _, ok := a.AllowedClients[clientID]; !ok {
+		if _, ok := a.AllowedClients[callerID]; !ok {
 			http.Error(w, "unknown client", http.StatusForbidden)
-			return
+			return "", false
 		}
 	}
+	return callerID, true
+}
 
+func (a *TokenAPI) issue(w http.ResponseWriter, clientID string) {
 	plaintext, meta, err := a.Tokens.Issue(clientID)
 	if err != nil {
 		if a.Logger != nil {
@@ -76,11 +110,11 @@ func (a *TokenAPI) issueFor(w http.ResponseWriter, r *http.Request, pathClientID
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	_ = store.HashToken(plaintext) // ensure hash helper linked; do not log plaintext
-
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(issueResponse{
+		ID:        store.HashToken(plaintext),
 		Token:     plaintext,
 		ExpiresAt: meta.ExpiresAt.UTC(),
 		ClientID:  meta.ClientID,

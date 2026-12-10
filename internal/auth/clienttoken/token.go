@@ -1,10 +1,12 @@
 package clienttoken
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -105,4 +107,54 @@ func (s *Service) ValidateHash(hash string) (store.TokenMeta, error) {
 // Revoke removes a plaintext token from the store.
 func (s *Service) Revoke(plaintext string) error {
 	return s.store.Delete(store.HashToken(strings.TrimSpace(plaintext)))
+}
+
+// TokenInfo describes an issued token without its plaintext. ID is the SHA-256 hash.
+type TokenInfo struct {
+	ID        string    `json:"id"`
+	ClientID  string    `json:"client_id"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+// List returns the unexpired tokens of clientID, oldest first.
+func (s *Service) List(clientID string) []TokenInfo {
+	now := s.now()
+	out := []TokenInfo{}
+	for hash, meta := range s.store.ListByClient(clientID) {
+		if !meta.ExpiresAt.After(now) {
+			continue
+		}
+		out = append(out, TokenInfo{ID: hash, ClientID: meta.ClientID, CreatedAt: meta.CreatedAt.UTC(), ExpiresAt: meta.ExpiresAt.UTC()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out
+}
+
+// RevokeID deletes the token with hash id if it belongs to clientID.
+func (s *Service) RevokeID(clientID, id string) error {
+	meta, ok := s.store.Get(strings.TrimSpace(id))
+	if !ok || meta.ClientID != clientID {
+		return ErrUnknownToken
+	}
+	return s.store.Delete(strings.TrimSpace(id))
+}
+
+// StartCleanup purges expired token hashes every interval until ctx is done.
+func (s *Service) StartCleanup(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				s.store.DeleteExpired(s.now())
+			}
+		}
+	}()
 }

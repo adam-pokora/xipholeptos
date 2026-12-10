@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"xipholeptos/internal/admin"
 	"xipholeptos/internal/auth/bootstrap"
@@ -44,6 +45,7 @@ func Run(ctx context.Context, cfg *config.Config, logger logging.Logger) error {
 		if err != nil {
 			return fmt.Errorf("client token service: %w", err)
 		}
+		tokens.StartCleanup(ctx, time.Minute)
 		chain, err := bootstrap.NewChain(cfg.ClientAuth.Bootstrap)
 		if err != nil {
 			return fmt.Errorf("bootstrap authenticators: %w", err)
