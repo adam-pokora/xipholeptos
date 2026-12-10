@@ -15,35 +15,68 @@ import (
 
 // Config captures the complete runtime configuration for the proxy.
 type Config struct {
-	Listen    ListenConfig    `yaml:"listen"`
-	Allowlist AllowlistConfig `yaml:"allowlist"`
-	HTTPS     HTTPSConfig     `yaml:"https"`
-	Transport TransportConfig `yaml:"transport"`
-	TLS       TLSConfig       `yaml:"tls"`
-	Logging   LoggingConfig   `yaml:"logging"`
-	Metrics   MetricsConfig   `yaml:"metrics"`
+	Listen             ListenConfig             `yaml:"listen"`
+	Allowlist          AllowlistConfig          `yaml:"allowlist"`
+	HTTPS              HTTPSConfig              `yaml:"https"`
+	Transport          TransportConfig          `yaml:"transport"`
+	TLS                TLSConfig                `yaml:"tls"`
+	Logging            LoggingConfig            `yaml:"logging"`
+	Metrics            MetricsConfig            `yaml:"metrics"`
+	ClientAuth         ClientAuthConfig         `yaml:"client_auth"`
+	CredentialProvider CredentialProviderConfig `yaml:"credential_provider"`
+	UpstreamPolicy     UpstreamPolicyConfig     `yaml:"upstream_policy"`
+	Clients            []ClientConfig           `yaml:"clients"`
+	Upstreams          []UpstreamConfig         `yaml:"upstreams"`
 }
 
 // ListenConfig describes the proxy's listening addresses.
 type ListenConfig struct {
-	Address      string `yaml:"address"`
-	Port         int    `yaml:"port"`
-	AdminAddress string `yaml:"admin_address"`
-	AdminPort    int    `yaml:"admin_port"`
+	Address         string `yaml:"address"`
+	Port            int    `yaml:"port"`
+	AdminAddress    string `yaml:"admin_address"`
+	AdminPort       int    `yaml:"admin_port"`
+	AdminUnixSocket string `yaml:"admin_unix_socket"`
+	// AdminTLS serves the TCP admin listener over TLS; required for mtls bootstrap.
+	AdminTLS AdminTLSConfig `yaml:"admin_tls"`
+}
+
+// AdminTLSConfig configures TLS (and optional client cert verification) on the admin TCP listener.
+type AdminTLSConfig struct {
+	CertFile     string `yaml:"cert_file"`
+	KeyFile      string `yaml:"key_file"`
+	ClientCAFile string `yaml:"client_ca_file"`
+}
+
+// Enabled reports whether a server certificate is configured.
+func (a AdminTLSConfig) Enabled() bool {
+	return a.CertFile != "" || a.KeyFile != ""
 }
 
 // AllowlistConfig defines the URL rules permitted by the proxy.
 type AllowlistConfig struct {
-	Hosts            []string `yaml:"hosts"`
-	HTTPPathPrefixes []string `yaml:"http_path_prefixes"`
-	Regex            []string `yaml:"regex"`
+	Hosts            []HostEntry `yaml:"hosts"`
+	HTTPPathPrefixes []string    `yaml:"http_path_prefixes"`
+	Regex            []string    `yaml:"regex"`
 }
 
-// HTTPSConfig holds TLS interception options.
+// Hostnames returns the host rule strings for allowlist matching.
+func (a AllowlistConfig) Hostnames() []string {
+	out := make([]string, 0, len(a.Hosts))
+	for _, h := range a.Hosts {
+		if h.Host != "" {
+			out = append(out, h.Host)
+		}
+	}
+	return out
+}
+
+// HTTPSConfig holds TLS interception (MITM) options.
 type HTTPSConfig struct {
-	MITMEnabled bool   `yaml:"mitm_enabled"`
-	CACertFile  string `yaml:"ca_cert_file"`
-	CAKeyFile   string `yaml:"ca_key_file"`
+	MITMEnabled    bool     `yaml:"mitm_enabled"`
+	MITMCACertFile string   `yaml:"mitm_ca_cert_file"`
+	MITMCAKeyFile  string   `yaml:"mitm_ca_key_file"`
+	LeafTTL        Duration `yaml:"leaf_ttl"`
+	LeafCacheMax   int      `yaml:"leaf_cache_max"`
 }
 
 // TransportConfig configures outbound transport behaviour.
@@ -72,46 +105,6 @@ type LoggingConfig struct {
 // MetricsConfig governs optional metrics exposure.
 type MetricsConfig struct {
 	Enabled bool `yaml:"enabled"`
-}
-
-// Milliseconds is a helper type that unmarshals integer or string values into
-// time.Duration expressed in milliseconds.
-type Milliseconds time.Duration
-
-// Duration converts the Milliseconds helper to a time.Duration.
-func (m Milliseconds) Duration() time.Duration {
-	return time.Duration(m)
-}
-
-// UnmarshalYAML implements yaml.Unmarshaler.
-func (m *Milliseconds) UnmarshalYAML(value *yaml.Node) error {
-	if value == nil {
-		return nil
-	}
-
-	switch value.Kind {
-	case yaml.ScalarNode:
-		text := strings.TrimSpace(value.Value)
-		if text == "" {
-			return nil
-		}
-		if hasDurationUnit(text) {
-			d, err := time.ParseDuration(text)
-			if err != nil {
-				return fmt.Errorf("parse duration %q: %w", text, err)
-			}
-			*m = Milliseconds(d)
-			return nil
-		}
-		ms, err := strconv.Atoi(text)
-		if err != nil {
-			return fmt.Errorf("parse milliseconds %q: %w", text, err)
-		}
-		*m = Milliseconds(time.Duration(ms) * time.Millisecond)
-		return nil
-	default:
-		return fmt.Errorf("unsupported YAML type for duration: %v", value.Kind)
-	}
 }
 
 type loadOptions struct {
@@ -199,6 +192,13 @@ func defaultConfig() *Config {
 			Level:  "info",
 			Format: "json",
 		},
+		HTTPS: HTTPSConfig{
+			LeafTTL:      Duration(24 * time.Hour),
+			LeafCacheMax: 1024,
+		},
+		ClientAuth:         defaultClientAuthConfig(),
+		CredentialProvider: defaultCredentialProvider(),
+		UpstreamPolicy:     defaultUpstreamPolicy(),
 	}
 }
 
@@ -225,8 +225,14 @@ func applyEnvOverrides(cfg *Config, env map[string]string) error {
 				return fmt.Errorf("parse admin port: %w", err)
 			}
 			cfg.Listen.AdminPort = port
+		case "XIPHOLEPTOS_LISTEN_ADMIN_UNIX_SOCKET":
+			cfg.Listen.AdminUnixSocket = strings.TrimSpace(value)
 		case "XIPHOLEPTOS_ALLOWLIST_HOSTS":
-			cfg.Allowlist.Hosts = splitAndTrim(value)
+			hosts := splitAndTrim(value)
+			cfg.Allowlist.Hosts = make([]HostEntry, 0, len(hosts))
+			for _, h := range hosts {
+				cfg.Allowlist.Hosts = append(cfg.Allowlist.Hosts, HostEntry{Host: h})
+			}
 		case "XIPHOLEPTOS_ALLOWLIST_HTTP_PATH_PREFIXES":
 			cfg.Allowlist.HTTPPathPrefixes = splitAndTrim(value)
 		case "XIPHOLEPTOS_ALLOWLIST_REGEX":
@@ -237,10 +243,10 @@ func applyEnvOverrides(cfg *Config, env map[string]string) error {
 				return fmt.Errorf("parse https mitm enabled: %w", err)
 			}
 			cfg.HTTPS.MITMEnabled = b
-		case "XIPHOLEPTOS_HTTPS_CA_CERT_FILE":
-			cfg.HTTPS.CACertFile = strings.TrimSpace(value)
-		case "XIPHOLEPTOS_HTTPS_CA_KEY_FILE":
-			cfg.HTTPS.CAKeyFile = strings.TrimSpace(value)
+		case "XIPHOLEPTOS_HTTPS_MITM_CA_CERT_FILE":
+			cfg.HTTPS.MITMCACertFile = strings.TrimSpace(value)
+		case "XIPHOLEPTOS_HTTPS_MITM_CA_KEY_FILE":
+			cfg.HTTPS.MITMCAKeyFile = strings.TrimSpace(value)
 		case "XIPHOLEPTOS_TRANSPORT_DIAL_TIMEOUT":
 			d, err := parseDurationEnv(value)
 			if err != nil {
@@ -289,6 +295,20 @@ func applyEnvOverrides(cfg *Config, env map[string]string) error {
 				return fmt.Errorf("parse metrics enabled: %w", err)
 			}
 			cfg.Metrics.Enabled = b
+		case "XIPHOLEPTOS_CREDENTIAL_PROVIDER_BASE_URL":
+			cfg.CredentialProvider.BaseURL = strings.TrimSpace(value)
+		case "XIPHOLEPTOS_CREDENTIAL_PROVIDER_PATH_TEMPLATE":
+			cfg.CredentialProvider.PathTemplate = strings.TrimSpace(value)
+		case "XIPHOLEPTOS_CREDENTIAL_PROVIDER_TOKEN_FILE":
+			cfg.CredentialProvider.Auth.TokenFile = strings.TrimSpace(value)
+		case "XIPHOLEPTOS_CREDENTIAL_PROVIDER_CA_CERT_FILE":
+			cfg.CredentialProvider.TLS.CACertFile = strings.TrimSpace(value)
+		case "XIPHOLEPTOS_CLIENT_AUTH_ENABLED":
+			b, err := strconv.ParseBool(strings.TrimSpace(value))
+			if err != nil {
+				return fmt.Errorf("parse client_auth.enabled: %w", err)
+			}
+			cfg.ClientAuth.Enabled = b
 		}
 	}
 
@@ -333,10 +353,16 @@ func splitAndTrim(value string) []string {
 func normalize(cfg *Config) {
 	cfg.Listen.Address = strings.TrimSpace(cfg.Listen.Address)
 	cfg.Listen.AdminAddress = strings.TrimSpace(cfg.Listen.AdminAddress)
-	for i, host := range cfg.Allowlist.Hosts {
-		cfg.Allowlist.Hosts[i] = strings.TrimSpace(host)
+	for i := range cfg.Allowlist.Hosts {
+		cfg.Allowlist.Hosts[i].Host = strings.TrimSpace(cfg.Allowlist.Hosts[i].Host)
 	}
-	cfg.Allowlist.Hosts = removeEmpty(cfg.Allowlist.Hosts)
+	filtered := cfg.Allowlist.Hosts[:0]
+	for _, h := range cfg.Allowlist.Hosts {
+		if h.Host != "" {
+			filtered = append(filtered, h)
+		}
+	}
+	cfg.Allowlist.Hosts = filtered
 	for i, p := range cfg.Allowlist.HTTPPathPrefixes {
 		cfg.Allowlist.HTTPPathPrefixes[i] = strings.TrimSpace(p)
 	}
@@ -355,6 +381,7 @@ func normalize(cfg *Config) {
 	cfg.TLS.Curves = removeEmpty(cfg.TLS.Curves)
 	cfg.Logging.Level = strings.ToLower(strings.TrimSpace(cfg.Logging.Level))
 	cfg.Logging.Format = strings.ToLower(strings.TrimSpace(cfg.Logging.Format))
+	normalizeEgress(cfg)
 }
 
 func removeEmpty(values []string) []string {
@@ -370,16 +397,6 @@ func removeEmpty(values []string) []string {
 	return result
 }
 
-func hasDurationUnit(value string) bool {
-	units := []string{"ns", "us", "µs", "ms", "s", "m", "h"}
-	for _, unit := range units {
-		if strings.Contains(value, unit) {
-			return true
-		}
-	}
-	return false
-}
-
 func validate(cfg *Config) error {
 	if cfg.Listen.Port <= 0 || cfg.Listen.Port > 65535 {
 		return fmt.Errorf("listen.port must be between 1 and 65535, got %d", cfg.Listen.Port)
@@ -387,7 +404,7 @@ func validate(cfg *Config) error {
 	if cfg.Listen.AdminPort < 0 || cfg.Listen.AdminPort > 65535 {
 		return fmt.Errorf("listen.admin_port must be between 0 and 65535, got %d", cfg.Listen.AdminPort)
 	}
-	if cfg.Listen.AdminPort > 0 && cfg.Listen.AdminAddress == "" {
+	if cfg.Listen.AdminPort > 0 && cfg.Listen.AdminAddress == "" && cfg.Listen.AdminUnixSocket == "" {
 		return errors.New("listen.admin_address required when admin_port is set")
 	}
 	if cfg.Allowlist.isEmpty() {
@@ -399,10 +416,8 @@ func validate(cfg *Config) error {
 	if err := validateTLSConfig(cfg.TLS); err != nil {
 		return err
 	}
-	if cfg.HTTPS.MITMEnabled {
-		if cfg.HTTPS.CACertFile == "" || cfg.HTTPS.CAKeyFile == "" {
-			return errors.New("https.mitm_enabled requires ca_cert_file and ca_key_file")
-		}
+	if err := validateEgress(cfg); err != nil {
+		return err
 	}
 	return nil
 }

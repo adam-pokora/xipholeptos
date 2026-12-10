@@ -1,27 +1,36 @@
-# Example configuration for Xipholeptos proxy
+# Example configuration for Xipholeptos proxy (egress token injector)
 
 listen:
   address: 0.0.0.0
   port: 3128
-  # Optional admin listener for metrics
+  # Admin listener: metrics + client token issue/management
   admin_address: 127.0.0.1
   admin_port: 9090
+  # admin_unix_socket: /var/run/xipholeptos/admin.sock   # required for unix_peercred
+  # admin_tls:                                         # required (with client_ca_file) for mtls
+  #   cert_file: /etc/xipholeptos/admin.crt
+  #   key_file: /etc/xipholeptos/admin.key
+  #   client_ca_file: /etc/xipholeptos/admin-clients-ca.pem
 
 allowlist:
   hosts:
     - example.com
     - .google.com
     - api.service.local:8443
+    # Opaque CONNECT (no MITM / no inject) for a specific host:
+    # - host: payments.example
+    #   mitm: false
   http_path_prefixes:
     - http://example.com/public/
   regex:
     - ^https?://updates\.vendor\.com(:\d+)?/v[0-9]+/manifest\.json$
-    - .*
 
 https:
   mitm_enabled: false
-  ca_cert_file: ""
-  ca_key_file: ""
+  mitm_ca_cert_file: ""
+  mitm_ca_key_file: ""
+  leaf_ttl: 24h
+  leaf_cache_max: 1024
 
 transport:
   dial_timeout_ms: 5000
@@ -49,3 +58,66 @@ logging:
 metrics:
   enabled: true
 
+# Short-lived per-client proxy tokens (admin listener issues; proxy validates → 407)
+client_auth:
+  enabled: false
+  # Tokens are sent as Proxy-Authorization: Bearer xip_… or Basic user:xip_…
+  token:
+    ttl: 5m
+  bootstrap:
+    # - type: kubernetes_sa_jwt
+    #   audience: xipholeptos
+    #   issuer: https://kubernetes.default.svc
+    #   jwks_url: https://kubernetes.default.svc/openid/v1/jwks
+    #   jwks_ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    #   jwks_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    # - type: mtls            # needs listen.admin_tls.client_ca_file
+    #   identity_field: spiffe
+    # - type: unix_peercred   # needs listen.admin_unix_socket
+
+# pca-vault KV v2 credential provider (TLS + X-Vault-Token; optional transport mTLS)
+# One Vault token for the process; Vault ACL bounds readable paths.
+# Per-client_id enforcement is clients[].allowed_upstreams.
+credential_provider:
+  type: vault_kv_v2
+  base_url: ""
+  path_template: /v1/secret/data/{credential_id}
+  auth:
+    header: X-Vault-Token
+    token_file: ""
+  tls:
+    ca_cert_file: ""
+    client_cert_file: ""
+    client_key_file: ""
+  timeout_ms: 5000
+  secret_field: token
+  expires_at_field: expires_at
+  renew_self: false
+  cache:
+    default_ttl: 15m
+    refresh_skew: 1m
+    max_entries: 256
+
+upstream_policy:
+  default: passthrough_allowlisted
+  # deny_unmatched / require_upstream_rule
+
+# clients:
+#   - id: service-a
+#     allowed_upstreams: [vendor-api]
+#     # upstream_policy: deny_unmatched
+
+# upstreams:
+#   - id: vendor-api
+#     credential:
+#       credential_id: saas/vendor-api
+#       # secret_field: api_key
+#     rules:
+#       - match:
+#           methods: [GET, POST]
+#           url: "^https://api\\.vendor\\.example/v1/.*"
+#         inject:
+#           type: bearer
+#           header: Authorization
+#           strip_incoming: true
+#           # allow_plaintext: false   # http:// matches are refused unless true

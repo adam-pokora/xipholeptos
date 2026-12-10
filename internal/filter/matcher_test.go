@@ -10,13 +10,13 @@ import (
 
 func TestMatcherAllowURL(t *testing.T) {
 	cfg := config.AllowlistConfig{
-		Hosts: []string{
+		Hosts: config.Hosts(
 			"example.com",
 			"api.service.local:8080",
 			".example.org",
 			"https://secure.example.com",
 			"[::1]:8443",
-		},
+		),
 		HTTPPathPrefixes: []string{
 			"http://service.local/api/",
 		},
@@ -61,11 +61,11 @@ func TestMatcherAllowURL(t *testing.T) {
 
 func TestMatcherAllowConnect(t *testing.T) {
 	cfg := config.AllowlistConfig{
-		Hosts: []string{
+		Hosts: config.Hosts(
 			"api.service.local:8443",
 			"https://secure.example.com",
 			".example.org",
-		},
+		),
 	}
 
 	matcher, err := filter.New(cfg)
@@ -97,7 +97,7 @@ func TestMatcherAllowConnect(t *testing.T) {
 
 func TestMatcherInvalidRules(t *testing.T) {
 	_, err := filter.New(config.AllowlistConfig{
-		Hosts: []string{":443"},
+		Hosts: config.Hosts(":443"),
 	})
 	if err == nil {
 		t.Fatalf("expected error for invalid host rule")

@@ -28,8 +28,8 @@ func New(cfg config.AllowlistConfig) (*Matcher, error) {
 		suffixRules: make(map[string]*suffixEntry),
 	}
 
-	for _, host := range cfg.Hosts {
-		host = strings.TrimSpace(host)
+	for _, entry := range cfg.Hosts {
+		host := strings.TrimSpace(entry.Host)
 		if host == "" {
 			continue
 		}
