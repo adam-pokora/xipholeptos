@@ -294,6 +294,68 @@ upstreams:
 	}
 }
 
+func TestAppRoleCredentialModeDefaults(t *testing.T) {
+	path := writeTemp(t, "cfg.yaml", `
+allowlist:
+  hosts: [vault.example]
+credential_provider:
+  base_url: https://vault.example
+  path_template: /v1/secret/data/{credential_id}
+  auth:
+    token_file: /etc/xipholeptos/vault.token
+  secret_field: token
+upstreams:
+  - id: vault
+    credential:
+      credential_id: saas/vault
+      mode: approle
+    rules:
+      - match:
+          url: "^https://vault\\.example/.*"
+        inject:
+          type: static
+          header: X-Vault-Token
+`)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	cred := cfg.Upstreams[0].Credential
+	if cred.Mode != config.CredentialModeAppRole {
+		t.Fatalf("mode=%q", cred.Mode)
+	}
+	if cred.RoleIDField != "role_id" || cred.SecretIDField != "secret_id" || cred.AppRoleMount != "approle" {
+		t.Fatalf("defaults=%+v", cred)
+	}
+}
+
+func TestRejectUnknownCredentialMode(t *testing.T) {
+	path := writeTemp(t, "cfg.yaml", `
+allowlist:
+  hosts: [example.com]
+credential_provider:
+  base_url: https://vault.example
+  path_template: /v1/secret/data/{credential_id}
+  auth:
+    token_file: /tmp/vault.token
+  secret_field: token
+upstreams:
+  - id: vendor
+    credential:
+      credential_id: saas/vendor
+      mode: token
+    rules:
+      - match:
+          url: "^https://api\\.example/.*"
+        inject:
+          type: bearer
+`)
+	_, err := config.Load(path)
+	if err == nil || !strings.Contains(err.Error(), "unsupported mode") {
+		t.Fatalf("expected unsupported mode, got %v", err)
+	}
+}
+
 func TestUnknownUpstreamRef(t *testing.T) {
 	path := writeTemp(t, "cfg.yaml", `
 allowlist:

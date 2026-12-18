@@ -98,11 +98,55 @@ type UpstreamConfig struct {
 	Rules      []UpstreamRuleConfig `yaml:"rules"`
 }
 
+// CredentialMode selects how an upstream secret is turned into an inject value.
+type CredentialMode string
+
+const (
+	// CredentialModeKVField injects a KV field as stored (default).
+	CredentialModeKVField CredentialMode = "kv_field"
+	// CredentialModeAppRole reads AppRole credentials from KV, logs into the
+	// destination Vault, and injects the minted short-lived token.
+	CredentialModeAppRole CredentialMode = "approle"
+)
+
 // UpstreamCredential identifies the secret in the credential provider.
 type UpstreamCredential struct {
 	CredentialID string `yaml:"credential_id"`
 	SecretField  string `yaml:"secret_field"` // optional override of provider default
 	TenantID     string `yaml:"tenant_id"`
+	// Mode is kv_field (default) or approle.
+	Mode CredentialMode `yaml:"mode"`
+	// RoleIDField and SecretIDField name the KV keys used when mode is approle.
+	RoleIDField   string `yaml:"role_id_field"`
+	SecretIDField string `yaml:"secret_id_field"`
+	// AppRoleMount is the Vault auth mount used for login (default approle).
+	AppRoleMount string `yaml:"approle_mount"`
+}
+
+// NormalizedMode returns the credential mode, defaulting empty to kv_field.
+func (c UpstreamCredential) NormalizedMode() CredentialMode {
+	mode := CredentialMode(strings.ToLower(strings.TrimSpace(string(c.Mode))))
+	if mode == "" {
+		return CredentialModeKVField
+	}
+	return mode
+}
+
+// AppRoleDefaults fills empty AppRole field and mount names.
+func (c UpstreamCredential) AppRoleDefaults() (roleField, secretField, mount string) {
+	roleField = strings.TrimSpace(c.RoleIDField)
+	if roleField == "" {
+		roleField = "role_id"
+	}
+	secretField = strings.TrimSpace(c.SecretIDField)
+	if secretField == "" {
+		secretField = "secret_id"
+	}
+	mount = strings.TrimSpace(c.AppRoleMount)
+	if mount == "" {
+		mount = "approle"
+	}
+	return roleField, secretField, mount
 }
 
 // UpstreamRuleConfig matches method+URL and applies an inject action.
@@ -222,6 +266,9 @@ func validateEgress(cfg *Config) error {
 				return fmt.Errorf("upstreams[%d].credential.tenant_id: %w", i, err)
 			}
 		}
+		if err := validateCredentialMode(up.Credential); err != nil {
+			return fmt.Errorf("upstreams[%d].credential: %w", i, err)
+		}
 		needsProvider = true
 		for j, rule := range up.Rules {
 			if strings.TrimSpace(rule.Match.URL) == "" {
@@ -319,6 +366,27 @@ func validateAdminTLS(t AdminTLSConfig) error {
 		}
 	}
 	return nil
+}
+
+func validateCredentialMode(c UpstreamCredential) error {
+	switch c.NormalizedMode() {
+	case CredentialModeKVField:
+		return nil
+	case CredentialModeAppRole:
+		roleField, secretField, mount := c.AppRoleDefaults()
+		if roleField == "" || secretField == "" {
+			return fmt.Errorf("approle field names must be non-empty")
+		}
+		if err := validateCredentialID(mount); err != nil {
+			return fmt.Errorf("approle_mount: %w", err)
+		}
+		if strings.Contains(mount, "/") {
+			return fmt.Errorf("approle_mount must be a single path segment")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported mode %q (kv_field, approle)", c.Mode)
+	}
 }
 
 func validUpstreamPolicy(mode UpstreamPolicyMode) bool {
@@ -449,6 +517,11 @@ func normalizeEgress(cfg *Config) {
 		cfg.Upstreams[i].Credential.CredentialID = strings.TrimSpace(cfg.Upstreams[i].Credential.CredentialID)
 		cfg.Upstreams[i].Credential.SecretField = strings.TrimSpace(cfg.Upstreams[i].Credential.SecretField)
 		cfg.Upstreams[i].Credential.TenantID = strings.TrimSpace(cfg.Upstreams[i].Credential.TenantID)
+		cfg.Upstreams[i].Credential.Mode = cfg.Upstreams[i].Credential.NormalizedMode()
+		roleField, secretField, mount := cfg.Upstreams[i].Credential.AppRoleDefaults()
+		cfg.Upstreams[i].Credential.RoleIDField = roleField
+		cfg.Upstreams[i].Credential.SecretIDField = secretField
+		cfg.Upstreams[i].Credential.AppRoleMount = mount
 		for j := range cfg.Upstreams[i].Rules {
 			cfg.Upstreams[i].Rules[j].Match.URL = strings.TrimSpace(cfg.Upstreams[i].Rules[j].Match.URL)
 			cfg.Upstreams[i].Rules[j].Inject.Type = strings.ToLower(strings.TrimSpace(cfg.Upstreams[i].Rules[j].Inject.Type))

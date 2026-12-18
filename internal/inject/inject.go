@@ -24,11 +24,15 @@ type clientPolicy struct {
 }
 
 type compiledUpstream struct {
-	id           string
-	credentialID string
-	tenantID     string
-	secretField  string
-	rules        []compiledRule
+	id            string
+	credentialID  string
+	tenantID      string
+	secretField   string
+	mode          config.CredentialMode
+	roleIDField   string
+	secretIDField string
+	appRoleMount  string
+	rules         []compiledRule
 }
 
 type compiledRule struct {
@@ -39,12 +43,16 @@ type compiledRule struct {
 
 // Result is a matched inject action plus credential lookup hints.
 type Result struct {
-	UpstreamID   string
-	CredentialID string
-	TenantID     string
-	SecretField  string
-	Inject       config.UpstreamInjectConfig
-	Matched      bool
+	UpstreamID    string
+	CredentialID  string
+	TenantID      string
+	SecretField   string
+	Mode          config.CredentialMode
+	RoleIDField   string
+	SecretIDField string
+	AppRoleMount  string
+	Inject        config.UpstreamInjectConfig
+	Matched       bool
 }
 
 // New builds an Engine from config.
@@ -70,11 +78,16 @@ func New(cfg *config.Config) (*Engine, error) {
 		e.clients[c.ID] = cp
 	}
 	for _, up := range cfg.Upstreams {
+		roleField, secretIDField, mount := up.Credential.AppRoleDefaults()
 		cu := compiledUpstream{
-			id:           up.ID,
-			credentialID: up.Credential.CredentialID,
-			tenantID:     up.Credential.TenantID,
-			secretField:  up.Credential.SecretField,
+			id:            up.ID,
+			credentialID:  up.Credential.CredentialID,
+			tenantID:      up.Credential.TenantID,
+			secretField:   up.Credential.SecretField,
+			mode:          up.Credential.NormalizedMode(),
+			roleIDField:   roleField,
+			secretIDField: secretIDField,
+			appRoleMount:  mount,
 		}
 		for i, rule := range up.Rules {
 			re, err := regexp.Compile(rule.Match.URL)
@@ -136,12 +149,16 @@ func (e *Engine) Match(clientID, method string, u *url.URL) (Result, error) {
 				return Result{}, fmt.Errorf("%w: upstream %s rule matched plaintext %s request without allow_plaintext", ErrPolicyDenied, up.id, u.Scheme)
 			}
 			return Result{
-				UpstreamID:   up.id,
-				CredentialID: up.credentialID,
-				TenantID:     up.tenantID,
-				SecretField:  up.secretField,
-				Inject:       rule.inject,
-				Matched:      true,
+				UpstreamID:    up.id,
+				CredentialID:  up.credentialID,
+				TenantID:      up.tenantID,
+				SecretField:   up.secretField,
+				Mode:          up.mode,
+				RoleIDField:   up.roleIDField,
+				SecretIDField: up.secretIDField,
+				AppRoleMount:  up.appRoleMount,
+				Inject:        rule.inject,
+				Matched:       true,
 			}, nil
 		}
 	}

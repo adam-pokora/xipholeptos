@@ -111,6 +111,7 @@ upstream_policy:
 #   - id: vendor-api
 #     credential:
 #       credential_id: saas/vendor-api
+#       # mode: kv_field          # default: inject a stored KV field
 #       # secret_field: api_key
 #     rules:
 #       - match:
@@ -121,3 +122,18 @@ upstream_policy:
 #           header: Authorization
 #           strip_incoming: true
 #           # allow_plaintext: false   # http:// matches are refused unless true
+#   - id: vault
+#     credential:
+#       credential_id: saas/vault
+#       mode: approle             # KV holds role_id + secret_id; proxy mints a Vault token
+#       # role_id_field: role_id
+#       # secret_id_field: secret_id
+#       # approle_mount: approle
+#     rules:
+#       - match:
+#           methods: [GET, POST, PUT, PATCH, DELETE, HEAD, LIST]
+#           url: "^https://vault\\.example(:443)?/"
+#         inject:
+#           type: static
+#           header: X-Vault-Token
+#           strip_incoming: true

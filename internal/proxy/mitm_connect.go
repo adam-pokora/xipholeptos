@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 
+	"xipholeptos/internal/config"
 	"xipholeptos/internal/credstore"
 	"xipholeptos/internal/inject"
 	"xipholeptos/internal/mitm"
@@ -192,12 +194,33 @@ func (h *coreHandler) applyInject(ctx context.Context, req *http.Request) error 
 	if h.creds == nil {
 		return errors.New("credential provider not configured")
 	}
-	cred, err := h.creds.Fetch(ctx, credstore.Ref{
-		CredentialID: res.CredentialID,
-		TenantID:     res.TenantID,
-		ClientID:     clientID,
-		SecretField:  res.SecretField,
-	})
+	var cred credstore.Credential
+	if res.Mode == config.CredentialModeAppRole {
+		minter, ok := h.creds.(credstore.AppRoleMinter)
+		if !ok {
+			return fmt.Errorf("%w: approle minting is not supported by the credential provider", credstore.ErrCredential)
+		}
+		if req.URL == nil || req.URL.Scheme == "" || req.URL.Host == "" {
+			return fmt.Errorf("%w: approle destination URL is missing", credstore.ErrCredential)
+		}
+		cred, err = minter.MintAppRole(ctx, credstore.AppRoleRequest{
+			UpstreamID:    res.UpstreamID,
+			CredentialID:  res.CredentialID,
+			TenantID:      res.TenantID,
+			ClientID:      clientID,
+			RoleIDField:   res.RoleIDField,
+			SecretIDField: res.SecretIDField,
+			AppRoleMount:  res.AppRoleMount,
+			DestBaseURL:   req.URL.Scheme + "://" + req.URL.Host,
+		})
+	} else {
+		cred, err = h.creds.Fetch(ctx, credstore.Ref{
+			CredentialID: res.CredentialID,
+			TenantID:     res.TenantID,
+			ClientID:     clientID,
+			SecretField:  res.SecretField,
+		})
+	}
 	if err != nil {
 		return err
 	}

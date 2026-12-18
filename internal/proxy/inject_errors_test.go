@@ -58,6 +58,101 @@ func injectHandler(t *testing.T, fetcher credstore.Fetcher, allowPlaintext bool)
 	return h
 }
 
+type stubMinter struct {
+	stubFetcher
+	minted string
+	err    error
+	last   credstore.AppRoleRequest
+}
+
+func (s *stubMinter) MintAppRole(_ context.Context, req credstore.AppRoleRequest) (credstore.Credential, error) {
+	s.last = req
+	if s.err != nil {
+		return credstore.Credential{}, s.err
+	}
+	return credstore.Credential{Secret: s.minted}, nil
+}
+
+func TestAppRoleInject(t *testing.T) {
+	var gotToken, gotAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotToken = r.Header.Get("X-Vault-Token")
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+
+	minter := &stubMinter{minted: "minted-vault-token"}
+	cfg := &config.Config{
+		TLS:            testTLSConfig,
+		UpstreamPolicy: config.UpstreamPolicyConfig{Default: config.UpstreamPolicyPassthroughAllowlisted},
+		Clients:        []config.ClientConfig{{ID: "svc", AllowedUpstreams: []string{"vault"}}},
+		Upstreams: []config.UpstreamConfig{{
+			ID: "vault",
+			Credential: config.UpstreamCredential{
+				CredentialID: "saas/vault",
+				Mode:         config.CredentialModeAppRole,
+			},
+			Rules: []config.UpstreamRuleConfig{{
+				Match:  config.UpstreamMatchConfig{URL: `.*`},
+				Inject: config.UpstreamInjectConfig{Type: "static", Header: "X-Vault-Token", StripIncoming: true, AllowPlaintext: true},
+			}},
+		}},
+	}
+	eng, err := inject.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matcher, err := filter.New(config.AllowlistConfig{Regex: []string{".*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fwd, err := newForwarder(cfg, noopLogger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &coreHandler{matcher: matcher, logger: noopLogger{}, forwarder: fwd, creds: minter, inject: eng}
+	fwd.injectApply = h.applyInject
+
+	u, _ := url.Parse(upstream.URL + "/v1/auth/token/lookup-self")
+	req := httptest.NewRequest(http.MethodGet, u.String(), nil)
+	req.URL = u
+	req.Header.Set("X-Vault-Token", "client-supplied")
+	req = req.WithContext(WithClientAuth(req.Context(), ClientAuth{ClientID: "svc"}))
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("code=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if gotToken != "minted-vault-token" {
+		t.Fatalf("X-Vault-Token=%q", gotToken)
+	}
+	if gotAuth != "" {
+		t.Fatalf("Authorization=%q", gotAuth)
+	}
+	if minter.last.CredentialID != "saas/vault" || minter.last.DestBaseURL != upstream.URL {
+		t.Fatalf("mint req=%+v", minter.last)
+	}
+
+	minter.err = fmt.Errorf("%w: approle login status 403", credstore.ErrCredential)
+	minter.minted = ""
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusBadGateway {
+		t.Fatalf("denied code=%d", rr.Code)
+	}
+	if rr.Body.String() != "credential unavailable\n" {
+		t.Fatalf("body=%q", rr.Body.String())
+	}
+
+	minter.err = fmt.Errorf("%w: dial failed", credstore.ErrUnavailable)
+	rr = httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable code=%d", rr.Code)
+	}
+}
+
 func TestInjectErrorStatuses(t *testing.T) {
 	var gotAuth string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -122,6 +122,36 @@ func TestPlaintextInjectRefusedUnlessAllowed(t *testing.T) {
 	}
 }
 
+func TestMatchAppRoleCredential(t *testing.T) {
+	cfg := &config.Config{
+		UpstreamPolicy: config.UpstreamPolicyConfig{Default: config.UpstreamPolicyPassthroughAllowlisted},
+		Clients:        []config.ClientConfig{{ID: "svc", AllowedUpstreams: []string{"vault"}}},
+		Upstreams: []config.UpstreamConfig{{
+			ID: "vault",
+			Credential: config.UpstreamCredential{
+				CredentialID: "saas/vault",
+				Mode:         config.CredentialModeAppRole,
+			},
+			Rules: []config.UpstreamRuleConfig{{
+				Match:  config.UpstreamMatchConfig{URL: `^https://vault\.example/.*`},
+				Inject: config.UpstreamInjectConfig{Type: "static", Header: "X-Vault-Token", StripIncoming: true},
+			}},
+		}},
+	}
+	eng, err := inject.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse("https://vault.example/v1/sys/health")
+	res, err := eng.Match("svc", http.MethodGet, u)
+	if err != nil || !res.Matched {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if res.Mode != config.CredentialModeAppRole || res.RoleIDField != "role_id" || res.SecretIDField != "secret_id" || res.AppRoleMount != "approle" {
+		t.Fatalf("approle fields=%+v", res)
+	}
+}
+
 func TestDenyUnmatched(t *testing.T) {
 	cfg := &config.Config{
 		UpstreamPolicy: config.UpstreamPolicyConfig{Default: config.UpstreamPolicyDenyUnmatched},

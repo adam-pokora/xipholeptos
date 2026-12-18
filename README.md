@@ -81,6 +81,10 @@ Expired token hashes are purged every minute.
 - Clients not listed in `clients[]` (and all traffic when `client_auth` is off) get no
   upstream credentials; `upstream_policy` then decides passthrough versus 403.
 - A rule that matches an `http://` request is refused (403) unless it sets `inject.allow_plaintext: true`.
+- `credential.mode` defaults to `kv_field`: the proxy injects a stored KV field. `mode: approle`
+  reads `role_id` and `secret_id` from that KV secret, logs into the destination Vault
+  (`POST /v1/auth/{approle_mount}/login` on the matched request host), and injects the minted
+  short-lived token. Proxy clients still send only their `xip_` token.
 - No matching rule under `deny_unmatched` / `require_upstream_rule`: 403. Credential provider
   unreachable, sealed or 5xx: 503. Secret denied, missing or empty: 502. Upstream 401 is passed through.
 
