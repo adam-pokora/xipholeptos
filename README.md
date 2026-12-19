@@ -7,7 +7,7 @@ control TLS policy (versions, cipher suites, curves).
 
 ## Features
 
-- URL allowlist with host, suffix, HTTP path prefix, and optional regex rules
+- URL allowlist with host, suffix, HTTP path prefix, optional regex rules, and `unmatched: allow` to forward unknown destinations
 - Explicit HTTP forward proxying with CONNECT tunnelling for HTTPS
 - Optional CONNECT MITM (local CA + ECDSA P-256 leaf minting; per-host `mitm: false` opaque bypass)
 - Per-client short-lived `xip_` proxy tokens (admin issue API; 407 + Basic/Bearer challenges)
@@ -42,7 +42,7 @@ See `config.example.yaml` for a complete, documented configuration. Key
 sections include:
 
 - `listen`: proxy and optional admin listener addresses/ports (admin used for metrics and token APIs)
-- `allowlist`: host rules (optional per-host `mitm: false`), HTTP path prefixes, optional regex
+- `allowlist`: host rules (optional per-host `mitm: false`), HTTP path prefixes, optional regex, `unmatched` (`deny` default, or `allow`)
 - `https`: MITM interception (`mitm_ca_cert_file` / `mitm_ca_key_file`, leaf TTL); disabled by default
 - `client_auth`: per-client short-lived `xip_` tokens (admin bootstrap authenticators)
 - `credential_provider`: pluggable pca-vault KV v2 fetch (`X-Vault-Token` file; optional transport mTLS)
@@ -85,6 +85,7 @@ Expired token hashes are purged every minute.
   reads `role_id` and `secret_id` from that KV secret, logs into the destination Vault
   (`POST /v1/auth/{approle_mount}/login` on the matched request host), and injects the minted
   short-lived token. Proxy clients still send only their `xip_` token.
+- `allowlist.unmatched: allow` forwards destinations that match no allowlist rule. Unlisted HTTPS CONNECT stays an opaque tunnel; listed hosts still follow MITM policy so inject rules can run.
 - No matching rule under `deny_unmatched` / `require_upstream_rule`: 403. Credential provider
   unreachable, sealed or 5xx: 503. Secret denied, missing or empty: 502. Upstream 401 is passed through.
 

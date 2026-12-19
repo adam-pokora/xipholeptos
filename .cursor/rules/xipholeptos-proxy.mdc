@@ -1,0 +1,30 @@
+---
+description: Send all outbound requests through the xipholeptos proxy
+alwaysApply: true
+---
+
+# All requests go through xipholeptos
+
+Every outbound HTTP/HTTPS request from an agent must go through xipholeptos at `http://127.0.0.1:3128`. Do not call remote hosts directly.
+
+## Required curl form
+
+```bash
+TOKEN=$(cat "$HOME/.config/xipholeptos/run/client.token")
+curl --proxy http://127.0.0.1:3128 \
+  --proxy-header "Proxy-Authorization: Bearer ${TOKEN}" \
+  --cacert "$HOME/.config/xipholeptos/certs/trust-bundle.pem" \
+  https://example.com/
+```
+
+Use the same proxy and `Proxy-Authorization` for `gh`, `glab`, `git`, `vault`, package managers, and any other HTTP client.
+
+## Exceptions
+
+- Admin mint traffic stays on `https://127.0.0.1:9090` and must not go through the forward proxy.
+- Loopback destinations `localhost`, `127.0.0.1`, and `::1` may be contacted directly.
+
+## Failures
+
+- `407`: mint a new `xip_` token, then retry through the proxy.
+- Proxy down: start xipholeptos. Do not bypass it with a direct request.

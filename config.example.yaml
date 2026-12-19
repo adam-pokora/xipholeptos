@@ -13,6 +13,8 @@ listen:
   #   client_ca_file: /etc/xipholeptos/admin-clients-ca.pem
 
 allowlist:
+  # unmatched: deny          # default: block destinations that match no rule
+  # unmatched: allow         # forward unknown destinations; unlisted HTTPS stays opaque
   hosts:
     - example.com
     - .google.com
