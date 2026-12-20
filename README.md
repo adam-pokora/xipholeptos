@@ -36,6 +36,14 @@ The proxy listens on the configured address/port (defaults to `0.0.0.0:3128`).
 Provide an explicit configuration file to set allowlist entries and tuning
 parameters.
 
+On macOS, teammates can bootstrap a local config with:
+
+```bash
+bash examples/macos/bootstrap.sh
+```
+
+See `examples/macos/README.md`. Do not commit generated certs, `vault.token`, or a filled `local.yaml`.
+
 ### Configuration File
 
 See `config.example.yaml` for a complete, documented configuration. Key

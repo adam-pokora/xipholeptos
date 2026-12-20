@@ -1,0 +1,231 @@
+# xipholeptos local egress proxy template.
+# The bootstrap script substitutes __CONFIG_DIR__ and __CLIENT_ID__.
+# Fill the remaining placeholders before first start. No secrets belong in this file.
+#
+# Placeholders a teammate must review:
+#   __CLIENT_ID__              admin mTLS client CN and clients[].id (script default: local-dev)
+#   __VAULT_BASE_URL__         credential provider origin
+#                              running team default: https://login.venari-capital.com
+#                              local pca-vault:      http://127.0.0.1:8200
+#   __VAULT_PATH_TEMPLATE__    KV v2 read path; must contain {credential_id}
+#                              running team default: /v1/saas/data/{credential_id}
+#                              HashiCorp-style:      /v1/secret/data/{credential_id}
+#   __CRED_JIRA__              KV id for Jira (running default: saas/jira)
+#   __CRED_GITHUB__            KV id for GitHub (running default: saas/github)
+#   __CRED_GITLAB__            KV id for GitLab (running default: saas/gitlab)
+#   __CRED_VAULT__             KV id for Vault AppRole material (running default: saas/vault)
+#   __CRED_PRIVATECA__         KV id for privateca (running default: saas/privateca)
+#
+# Vault token itself lives only in __CONFIG_DIR__/vault.token (mode 0600), never here.
+#
+# Policy notes:
+# - unix_peercred is a Darwin stub, so admin bootstrap is mTLS.
+# - allowlist.unmatched: allow forwards unknown destinations; unlisted HTTPS stays opaque.
+# - AWS hosts are listed with mitm: false so CONNECT stays opaque even if unmatched is later set to deny.
+# - upstream_policy.default passthrough_allowlisted: no matching inject rule means forward without credentials.
+# - Vault injection uses credential.mode: approle (KV holds role_id + secret_id; proxy mints a short-lived token).
+#   Switch to mode: kv_field if the KV secret is already a Vault token.
+
+listen:
+  address: 127.0.0.1
+  port: 3128
+  admin_address: 127.0.0.1
+  admin_port: 9090
+  admin_tls:
+    cert_file: __CONFIG_DIR__/certs/admin-server.crt
+    key_file: __CONFIG_DIR__/certs/admin-server.key
+    client_ca_file: __CONFIG_DIR__/certs/admin-ca.crt
+
+allowlist:
+  unmatched: allow
+  hosts:
+    # Injection destinations (MITM follows global https.mitm_enabled)
+    - venaricapital.atlassian.net
+    - api.github.com
+    - github.com
+    - gitlab.com
+    - login.venari-capital.com
+    - 127.0.0.1:8200
+    - localhost:8200
+    - 127.0.0.1:18200
+    - localhost:18200
+    - 127.0.0.1:18311
+    - localhost:18311
+    # AWS pass-through: opaque CONNECT, no MITM, no injection
+    - host: .amazonaws.com
+      mitm: false
+    - host: .amazonaws.com.cn
+      mitm: false
+    - host: .amazonaws-us-gov.com
+      mitm: false
+    - host: .api.aws
+      mitm: false
+    - host: .on.aws
+      mitm: false
+    - host: .awsapps.com
+      mitm: false
+    - host: .awsstatic.com
+      mitm: false
+    - host: .cloudfront.net
+      mitm: false
+    - host: aws.amazon.com
+      mitm: false
+    - host: .aws.amazon.com
+      mitm: false
+    - host: .signin.aws.amazon.com
+      mitm: false
+  http_path_prefixes: []
+  regex: []
+
+https:
+  mitm_enabled: true
+  mitm_ca_cert_file: __CONFIG_DIR__/certs/mitm-ca.crt
+  mitm_ca_key_file: __CONFIG_DIR__/certs/mitm-ca.key
+  leaf_ttl: 2160h
+  leaf_cache_max: 1024
+
+transport:
+  dial_timeout_ms: 5000
+  keepalive_ms: 30000
+  max_idle_conns: 100
+  max_idle_conns_per_host: 10
+  idle_conn_timeout_ms: 90000
+
+tls:
+  min_version: 1.2
+  max_version: 1.3
+  cipher_suites:
+    - TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+    - TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+    - TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+    - TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+  curves:
+    - X25519
+    - CurveP256
+
+logging:
+  level: info
+  format: json
+
+metrics:
+  enabled: true
+
+client_auth:
+  enabled: true
+  token:
+    ttl: 12h
+  bootstrap:
+    - type: mtls
+      identity_field: cn
+
+credential_provider:
+  type: vault_kv_v2
+  base_url: __VAULT_BASE_URL__
+  path_template: __VAULT_PATH_TEMPLATE__
+  auth:
+    header: X-Vault-Token
+    token_file: __CONFIG_DIR__/vault.token
+  tls:
+    ca_cert_file: ""
+    client_cert_file: ""
+    client_key_file: ""
+  timeout_ms: 5000
+  secret_field: token
+  expires_at_field: expires_at
+  renew_self: false
+  cache:
+    default_ttl: 15m
+    refresh_skew: 1m
+    max_entries: 256
+
+upstream_policy:
+  default: passthrough_allowlisted
+
+clients:
+  - id: __CLIENT_ID__
+    allowed_upstreams: [jira, github, gitlab, vault, privateca]
+
+upstreams:
+  - id: jira
+    credential:
+      credential_id: __CRED_JIRA__
+      # Atlassian API tokens are typically stored as a full Basic Authorization value.
+      secret_field: authorization
+    rules:
+      - match:
+          methods: [GET, POST, PUT, PATCH, DELETE, HEAD]
+          url: "^https://venaricapital\\.atlassian\\.net(:443)?/"
+        inject:
+          type: static
+          header: Authorization
+          strip_incoming: true
+
+  - id: github
+    credential:
+      credential_id: __CRED_GITHUB__
+    rules:
+      - match:
+          methods: [GET, POST, PUT, PATCH, DELETE, HEAD]
+          url: "^https://api\\.github\\.com(:443)?/"
+        inject:
+          type: bearer
+          header: Authorization
+          strip_incoming: true
+      - match:
+          methods: [GET, POST, PUT, PATCH, DELETE, HEAD]
+          url: "^https://github\\.com(:443)?/"
+        inject:
+          type: bearer
+          header: Authorization
+          strip_incoming: true
+
+  - id: gitlab
+    credential:
+      credential_id: __CRED_GITLAB__
+    rules:
+      - match:
+          methods: [GET, POST, PUT, PATCH, DELETE, HEAD]
+          url: "^https://gitlab\\.com(:443)?/"
+        inject:
+          type: bearer
+          header: Authorization
+          strip_incoming: true
+
+  - id: vault
+    credential:
+      credential_id: __CRED_VAULT__
+      # Optional AppRole: KV secret must contain role_id and secret_id.
+      # To inject a stored Vault token instead, set mode: kv_field and drop this comment block.
+      mode: approle
+      role_id_field: role_id
+      secret_id_field: secret_id
+      approle_mount: approle
+    rules:
+      - match:
+          methods: [GET, POST, PUT, PATCH, DELETE, HEAD, LIST]
+          url: "^https://login\\.venari-capital\\.com(:443)?/"
+        inject:
+          type: static
+          header: X-Vault-Token
+          strip_incoming: true
+      - match:
+          methods: [GET, POST, PUT, PATCH, DELETE, HEAD, LIST]
+          url: "^http://(127\\.0\\.0\\.1|localhost):(18200|18311)/"
+        inject:
+          type: static
+          header: X-Vault-Token
+          strip_incoming: true
+          allow_plaintext: true
+
+  - id: privateca
+    credential:
+      credential_id: __CRED_PRIVATECA__
+    rules:
+      - match:
+          methods: [GET, POST, PUT, PATCH, DELETE, HEAD, LIST]
+          url: "^http://(127\\.0\\.0\\.1|localhost):8200/"
+        inject:
+          type: static
+          header: X-Vault-Token
+          strip_incoming: true
+          allow_plaintext: true
