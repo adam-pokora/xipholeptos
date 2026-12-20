@@ -9,17 +9,19 @@ import (
 
 // MITMPolicy resolves per-host MITM overrides from the allowlist.
 type MITMPolicy struct {
-	global bool
-	exact  map[string]*bool // hostname (lower) -> override
-	suffix map[string]*bool // suffix without leading dot
+	global         bool
+	allowUnmatched bool
+	exact          map[string]*bool // hostname (lower) -> override
+	suffix         map[string]*bool // suffix without leading dot
 }
 
 // NewMITMPolicy builds a policy from allowlist host entries and global MITM flag.
 func NewMITMPolicy(cfg config.AllowlistConfig, globalMITM bool) *MITMPolicy {
 	p := &MITMPolicy{
-		global: globalMITM,
-		exact:  make(map[string]*bool),
-		suffix: make(map[string]*bool),
+		global:         globalMITM,
+		allowUnmatched: cfg.AllowUnmatched(),
+		exact:          make(map[string]*bool),
+		suffix:         make(map[string]*bool),
 	}
 	for _, e := range cfg.Hosts {
 		host := strings.TrimSpace(e.Host)
@@ -57,15 +59,25 @@ func (p *MITMPolicy) Enabled(authority string) bool {
 		host = h
 	}
 	host = strings.ToLower(strings.Trim(host, "[]"))
-	if ov, ok := p.exact[host]; ok && ov != nil {
-		return *ov
+	if ov, ok := p.exact[host]; ok {
+		if ov != nil {
+			return *ov
+		}
+		return p.global
 	}
+	listed := false
 	for suf, ov := range p.suffix {
 		if host == suf || strings.HasSuffix(host, "."+suf) {
+			listed = true
 			if ov != nil {
 				return *ov
 			}
 		}
+	}
+	// Unlisted destinations forwarded by allowlist.unmatched=allow stay opaque
+	// so injection hosts can keep global MITM without intercepting everything else.
+	if p.allowUnmatched && !listed {
+		return false
 	}
 	return p.global
 }

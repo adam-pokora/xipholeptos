@@ -14,18 +14,20 @@ import (
 
 // Matcher evaluates requests against the configured allowlist rules.
 type Matcher struct {
-	pathRules   map[pathKey][]pathRule
-	hostRules   map[string]*hostMatcher
-	suffixRules map[string]*suffixEntry
-	regexRules  []*regexp.Regexp
+	allowUnmatched bool
+	pathRules      map[pathKey][]pathRule
+	hostRules      map[string]*hostMatcher
+	suffixRules    map[string]*suffixEntry
+	regexRules     []*regexp.Regexp
 }
 
 // New builds a Matcher from the provided allowlist configuration.
 func New(cfg config.AllowlistConfig) (*Matcher, error) {
 	m := &Matcher{
-		pathRules:   make(map[pathKey][]pathRule),
-		hostRules:   make(map[string]*hostMatcher),
-		suffixRules: make(map[string]*suffixEntry),
+		allowUnmatched: cfg.AllowUnmatched(),
+		pathRules:      make(map[pathKey][]pathRule),
+		hostRules:      make(map[string]*hostMatcher),
+		suffixRules:    make(map[string]*suffixEntry),
 	}
 
 	for _, entry := range cfg.Hosts {
@@ -117,7 +119,7 @@ func (m *Matcher) AllowURL(u *url.URL) bool {
 		return true
 	}
 
-	return false
+	return m.allowUnmatched
 }
 
 // AllowConnect evaluates a CONNECT authority (host:port) for HTTPS.
@@ -152,7 +154,11 @@ func (m *Matcher) AllowConnect(authority string) bool {
 		return true
 	}
 
-	return m.matchRegex(urlStringForRegex("https", host, port, true, "", ""))
+	if m.matchRegex(urlStringForRegex("https", host, port, true, "", "")) {
+		return true
+	}
+
+	return m.allowUnmatched
 }
 
 func (m *Matcher) addHostRule(value string) error {

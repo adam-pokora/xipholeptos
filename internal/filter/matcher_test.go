@@ -95,6 +95,23 @@ func TestMatcherAllowConnect(t *testing.T) {
 	}
 }
 
+func TestMatcherAllowUnmatched(t *testing.T) {
+	matcher, err := filter.New(config.AllowlistConfig{
+		Hosts:     config.Hosts("example.com"),
+		Unmatched: config.AllowlistUnmatchedAllow,
+	})
+	if err != nil {
+		t.Fatalf("New matcher: %v", err)
+	}
+	u := mustParseURL(t, "https://unknown.example/path")
+	if !matcher.AllowURL(u) {
+		t.Fatal("expected unmatched URL to be allowed")
+	}
+	if !matcher.AllowConnect("unknown.example:443") {
+		t.Fatal("expected unmatched CONNECT to be allowed")
+	}
+}
+
 func TestMatcherInvalidRules(t *testing.T) {
 	_, err := filter.New(config.AllowlistConfig{
 		Hosts: config.Hosts(":443"),

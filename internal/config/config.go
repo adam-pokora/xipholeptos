@@ -57,6 +57,19 @@ type AllowlistConfig struct {
 	Hosts            []HostEntry `yaml:"hosts"`
 	HTTPPathPrefixes []string    `yaml:"http_path_prefixes"`
 	Regex            []string    `yaml:"regex"`
+	// Unmatched is deny (default) or allow. allow forwards destinations that
+	// match no rule; HTTPS CONNECT for unlisted hosts stays an opaque tunnel.
+	Unmatched string `yaml:"unmatched"`
+}
+
+const (
+	AllowlistUnmatchedDeny  = "deny"
+	AllowlistUnmatchedAllow = "allow"
+)
+
+// AllowUnmatched reports whether destinations outside the allowlist are forwarded.
+func (a AllowlistConfig) AllowUnmatched() bool {
+	return strings.EqualFold(strings.TrimSpace(a.Unmatched), AllowlistUnmatchedAllow)
 }
 
 // Hostnames returns the host rule strings for allowlist matching.
@@ -371,6 +384,10 @@ func normalize(cfg *Config) {
 		cfg.Allowlist.Regex[i] = strings.TrimSpace(r)
 	}
 	cfg.Allowlist.Regex = removeEmpty(cfg.Allowlist.Regex)
+	cfg.Allowlist.Unmatched = strings.ToLower(strings.TrimSpace(cfg.Allowlist.Unmatched))
+	if cfg.Allowlist.Unmatched == "" {
+		cfg.Allowlist.Unmatched = AllowlistUnmatchedDeny
+	}
 	for i, suite := range cfg.TLS.CipherSuites {
 		cfg.TLS.CipherSuites[i] = strings.TrimSpace(suite)
 	}
@@ -407,7 +424,12 @@ func validate(cfg *Config) error {
 	if cfg.Listen.AdminPort > 0 && cfg.Listen.AdminAddress == "" && cfg.Listen.AdminUnixSocket == "" {
 		return errors.New("listen.admin_address required when admin_port is set")
 	}
-	if cfg.Allowlist.isEmpty() {
+	switch cfg.Allowlist.Unmatched {
+	case "", AllowlistUnmatchedDeny, AllowlistUnmatchedAllow:
+	default:
+		return fmt.Errorf("allowlist.unmatched unsupported value %q (deny, allow)", cfg.Allowlist.Unmatched)
+	}
+	if cfg.Allowlist.isEmpty() && !cfg.Allowlist.AllowUnmatched() {
 		return errors.New("allowlist must contain at least one rule")
 	}
 	if err := cfg.Allowlist.validateRegex(); err != nil {

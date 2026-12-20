@@ -409,6 +409,48 @@ func TestExampleConfigLoads(t *testing.T) {
 	}
 }
 
+func TestLoadAllowlistUnmatchedAllow(t *testing.T) {
+	path := writeTemp(t, "cfg.yaml", `
+allowlist:
+  unmatched: allow
+  hosts:
+    - api.github.com
+`)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Allowlist.AllowUnmatched() {
+		t.Fatal("expected unmatched allow")
+	}
+}
+
+func TestLoadAllowlistUnmatchedEmptyHosts(t *testing.T) {
+	path := writeTemp(t, "cfg.yaml", `
+allowlist:
+  unmatched: allow
+`)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.Allowlist.AllowUnmatched() {
+		t.Fatal("expected unmatched allow")
+	}
+}
+
+func TestInvalidAllowlistUnmatched(t *testing.T) {
+	path := writeTemp(t, "cfg.yaml", `
+allowlist:
+  unmatched: maybe
+  hosts: [example.com]
+`)
+	_, err := config.Load(path)
+	if err == nil || !strings.Contains(err.Error(), "allowlist.unmatched") {
+		t.Fatalf("expected unmatched error, got %v", err)
+	}
+}
+
 func TestDenyUnmatchedPolicy(t *testing.T) {
 	path := writeTemp(t, "cfg.yaml", `
 allowlist:
