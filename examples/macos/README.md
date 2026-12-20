@@ -1,13 +1,13 @@
 # xipholeptos macOS bootstrap
 
-Use this directory so teammates can configure xipholeptos on their own Macs. The proxy code lives on PR branch `cursor/vo-23-egress-token-injector-3600` (https://github.com/adam-pokora/xipholeptos/pull/1). That branch is not on `main` yet, so clone/fetch that branch before bootstrapping.
+Use this directory so teammates can configure xipholeptos on their own Macs.
 
 ## Prerequisites
 
 - macOS
 - Go (module requires 1.24+)
 - OpenSSL (`openssl` on PATH; LibreSSL from macOS is usually enough)
-- A checkout of this branch
+- A checkout of this repository that includes `examples/macos/`
 - No shared team certs: the script creates **new** local CAs
 
 ## One command
