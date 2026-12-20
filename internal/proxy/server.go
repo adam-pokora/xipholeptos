@@ -9,31 +9,87 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/net/http2"
 
+	"crypto/tls"
+	"crypto/x509"
+
+	"xipholeptos/internal/auth/bootstrap"
+	"xipholeptos/internal/auth/clienttoken"
+	"xipholeptos/internal/auth/proxyauth"
 	"xipholeptos/internal/config"
+	"xipholeptos/internal/credstore"
 	"xipholeptos/internal/filter"
+	"xipholeptos/internal/inject"
 	"xipholeptos/internal/logging"
 	"xipholeptos/internal/metrics"
+	"xipholeptos/internal/mitm"
+	"xipholeptos/internal/store"
 )
 
 // Server owns the lifecycle of the HTTP proxy listener.
 type Server struct {
-	cfg        *config.Config
-	matcher    *filter.Matcher
-	logger     logging.Logger
-	httpServer *http.Server
-	forwarder  *forwarder
-	metrics    *metrics.Recorder
-	adminSrv   *http.Server
+	cfg           *config.Config
+	matcher       *filter.Matcher
+	logger        logging.Logger
+	httpServer    *http.Server
+	forwarder     *forwarder
+	metrics       *metrics.Recorder
+	adminSrvs     []*http.Server
+	tokens        *clienttoken.Service
+	adminRegister func(*http.ServeMux)
+	mitmAuth      *mitm.Authority
+	mitmPolicy    *filter.MITMPolicy
+	creds         credstore.Fetcher
+	inject        *inject.Engine
+}
+
+// Option configures optional Server dependencies.
+type Option func(*Server)
+
+// WithTokenService enables per-client proxy authentication (407 on failure).
+func WithTokenService(tokens *clienttoken.Service) Option {
+	return func(s *Server) {
+		s.tokens = tokens
+	}
+}
+
+// WithAdminRegister adds routes to the admin mux (alongside /metrics).
+func WithAdminRegister(fn func(*http.ServeMux)) Option {
+	return func(s *Server) {
+		s.adminRegister = fn
+	}
+}
+
+// WithMITM enables CONNECT MITM using the given authority and policy.
+func WithMITM(auth *mitm.Authority, policy *filter.MITMPolicy) Option {
+	return func(s *Server) {
+		s.mitmAuth = auth
+		s.mitmPolicy = policy
+	}
+}
+
+// WithCredentialFetcher sets the secret backend used for injection.
+func WithCredentialFetcher(f credstore.Fetcher) Option {
+	return func(s *Server) {
+		s.creds = f
+	}
+}
+
+// WithInjectEngine sets the upstream inject rule engine.
+func WithInjectEngine(e *inject.Engine) Option {
+	return func(s *Server) {
+		s.inject = e
+	}
 }
 
 // New constructs a proxy Server from configuration, matcher, and logger.
-func New(cfg *config.Config, matcher *filter.Matcher, logger logging.Logger) (*Server, error) {
+func New(cfg *config.Config, matcher *filter.Matcher, logger logging.Logger, opts ...Option) (*Server, error) {
 	if cfg == nil {
 		return nil, errors.New("config is required")
 	}
@@ -56,12 +112,45 @@ func New(cfg *config.Config, matcher *filter.Matcher, logger logging.Logger) (*S
 		metricsRecorder = metrics.NewRecorder()
 	}
 
-	handler := &coreHandler{
+	s := &Server{
+		cfg:       cfg,
 		matcher:   matcher,
 		logger:    logger,
 		forwarder: forwarder,
 		metrics:   metricsRecorder,
 	}
+	for _, opt := range opts {
+		opt(s)
+	}
+
+	var mitmTransport *http.Transport
+	if s.mitmAuth != nil {
+		tlsClient := &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			NextProtos: []string{"http/1.1"},
+		}
+		mitmTransport = &http.Transport{
+			Proxy:               nil,
+			ForceAttemptHTTP2:   false,
+			TLSClientConfig:     tlsClient,
+			TLSHandshakeTimeout: 10 * time.Second,
+		}
+	}
+
+	handler := &coreHandler{
+		matcher:       matcher,
+		logger:        logger,
+		forwarder:     forwarder,
+		metrics:       metricsRecorder,
+		tokens:        s.tokens,
+		authRequired:  cfg.ClientAuth.Enabled && s.tokens != nil,
+		mitm:          s.mitmAuth,
+		mitmPolicy:    s.mitmPolicy,
+		creds:         s.creds,
+		inject:        s.inject,
+		mitmTransport: mitmTransport,
+	}
+	forwarder.injectApply = handler.applyInject
 
 	server := &http.Server{
 		Addr:         addr,
@@ -75,14 +164,8 @@ func New(cfg *config.Config, matcher *filter.Matcher, logger logging.Logger) (*S
 		return nil, fmt.Errorf("configure http2: %w", err)
 	}
 
-	return &Server{
-		cfg:        cfg,
-		matcher:    matcher,
-		logger:     logger,
-		httpServer: server,
-		forwarder:  forwarder,
-		metrics:    metricsRecorder,
-	}, nil
+	s.httpServer = server
+	return s, nil
 }
 
 // Run starts the proxy server and blocks until the context is cancelled or an error occurs.
@@ -98,8 +181,12 @@ func (s *Server) Run(ctx context.Context) error {
 		return ctx
 	}
 
+	if err := s.startAdmin(ctx); err != nil {
+		listener.Close()
+		s.stopAdmin()
+		return err
+	}
 	serveErr := make(chan error, 1)
-	s.startMetricsServer()
 	go func() {
 		serveErr <- s.httpServer.Serve(listener)
 	}()
@@ -114,12 +201,12 @@ func (s *Server) Run(ctx context.Context) error {
 		}
 		<-serveErr
 		s.forwarder.closeIdle()
-		s.stopMetricsServer()
+		s.stopAdmin()
 		s.logger.Info("proxy shutdown complete")
 		return nil
 	case err := <-serveErr:
 		s.forwarder.closeIdle()
-		s.stopMetricsServer()
+		s.stopAdmin()
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
@@ -128,13 +215,28 @@ func (s *Server) Run(ctx context.Context) error {
 }
 
 type coreHandler struct {
-	matcher   *filter.Matcher
-	logger    logging.Logger
-	forwarder *forwarder
-	metrics   *metrics.Recorder
+	matcher       *filter.Matcher
+	logger        logging.Logger
+	forwarder     *forwarder
+	metrics       *metrics.Recorder
+	tokens        *clienttoken.Service
+	authRequired  bool
+	mitm          *mitm.Authority
+	mitmPolicy    *filter.MITMPolicy
+	creds         credstore.Fetcher
+	inject        *inject.Engine
+	mitmTransport *http.Transport
 }
 
 func (h *coreHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if h.authRequired {
+		auth, ok := h.authenticate(w, r)
+		if !ok {
+			return
+		}
+		r = r.WithContext(WithClientAuth(r.Context(), auth))
+	}
+
 	if r.Method == http.MethodConnect {
 		h.handleConnect(w, r)
 		return
@@ -155,11 +257,9 @@ func (h *coreHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// WebSocket / HTTP upgrades are deferred in v1.
 	if isUpgradeRequest(r) {
-		if h.metrics != nil {
-			h.metrics.RecordHTTPAllowed()
-		}
-		h.handleUpgrade(w, r)
+		http.Error(w, "upgrade not supported", http.StatusNotImplemented)
 		return
 	}
 
@@ -168,6 +268,24 @@ func (h *coreHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.forwarder.handle(w, r)
+}
+
+func (h *coreHandler) authenticate(w http.ResponseWriter, r *http.Request) (ClientAuth, bool) {
+	plaintext, ok := proxyauth.ExtractToken(r.Header)
+	if !ok {
+		proxyauth.WriteUnauthorized(w, proxyauth.DefaultRealm)
+		return ClientAuth{}, false
+	}
+	meta, err := h.tokens.Validate(plaintext)
+	if err != nil {
+		proxyauth.WriteUnauthorized(w, proxyauth.DefaultRealm)
+		return ClientAuth{}, false
+	}
+	return ClientAuth{
+		ClientID:  meta.ClientID,
+		TokenHash: store.HashToken(plaintext),
+		ExpiresAt: meta.ExpiresAt,
+	}, true
 }
 
 func (h *coreHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
@@ -192,10 +310,20 @@ func (h *coreHandler) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
 	if h.metrics != nil {
 		h.metrics.RecordCONNECTAllowed()
 	}
+
+	useMITM := h.mitm != nil && h.mitmPolicy != nil && h.mitmPolicy.Enabled(authority)
+	if useMITM {
+		h.handleConnectMITM(w, r, authority)
+		return
+	}
+	h.handleConnectOpaque(w, r, authority)
+}
+
+func (h *coreHandler) handleConnectOpaque(w http.ResponseWriter, r *http.Request, authority string) {
+	ctx := r.Context()
 	upstream, err := h.forwarder.dialContext(ctx, "tcp", authority)
 	if err != nil {
 		h.logger.Warn("CONNECT upstream dial failed", "authority", authority, "error", err)
@@ -268,7 +396,7 @@ func sendConnectEstablished(buf *bufio.ReadWriter) error {
 func (h *coreHandler) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	address, err := resolveAddress(r.URL)
 	if err != nil {
-		h.logger.Warn("upgrade address resolution failed", "url", r.URL.String(), "error", err)
+		h.logger.Warn("upgrade address resolution failed", "url", logging.RedactURL(r.URL).String(), "error", err)
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
@@ -404,43 +532,142 @@ func resolveAddress(u *url.URL) (string, error) {
 	return net.JoinHostPort(host, port), nil
 }
 
-func (s *Server) startMetricsServer() {
-	if s.metrics == nil || !s.cfg.Metrics.Enabled {
-		return
+// startAdmin binds the admin listeners (TCP, optionally TLS; unix socket for peercred).
+// Bind and certificate errors are returned so misconfiguration fails startup.
+func (s *Server) startAdmin(ctx context.Context) error {
+	needAdmin := (s.metrics != nil && s.cfg.Metrics.Enabled) || s.adminRegister != nil
+	if !needAdmin {
+		return nil
 	}
-	if s.cfg.Listen.AdminAddress == "" || s.cfg.Listen.AdminPort == 0 {
-		s.logger.Warn("metrics enabled but admin listener not configured")
-		return
+	hasTCP := s.cfg.Listen.AdminAddress != "" && s.cfg.Listen.AdminPort != 0
+	hasUnix := s.cfg.Listen.AdminUnixSocket != ""
+	if !hasTCP && !hasUnix {
+		s.logger.Warn("admin listener not configured")
+		return nil
 	}
 
-	addr := net.JoinHostPort(s.cfg.Listen.AdminAddress, strconv.Itoa(s.cfg.Listen.AdminPort))
 	mux := http.NewServeMux()
-	mux.Handle("/metrics", s.metrics.Handler())
-
-	srv := &http.Server{
-		Addr:         addr,
-		Handler:      mux,
-		ReadTimeout:  5 * time.Second,
-		WriteTimeout: 5 * time.Second,
+	if s.metrics != nil && s.cfg.Metrics.Enabled {
+		mux.Handle("/metrics", s.metrics.Handler())
+	}
+	if s.adminRegister != nil {
+		s.adminRegister(mux)
+	}
+	newServer := func() *http.Server {
+		return &http.Server{
+			Handler:      mux,
+			ReadTimeout:  5 * time.Second,
+			WriteTimeout: 5 * time.Second,
+			BaseContext:  func(net.Listener) context.Context { return ctx },
+		}
 	}
 
-	s.adminSrv = srv
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			s.logger.Error("metrics server error", "error", err)
+	if hasTCP {
+		addr := net.JoinHostPort(s.cfg.Listen.AdminAddress, strconv.Itoa(s.cfg.Listen.AdminPort))
+		srv := newServer()
+		var tlsCfg *tls.Config
+		if s.cfg.Listen.AdminTLS.Enabled() {
+			cfg, err := s.adminTLSConfig()
+			if err != nil {
+				return err
+			}
+			tlsCfg = cfg
+			srv.TLSConfig = cfg
 		}
-	}()
-	s.logger.Info("metrics endpoint listening", "address", addr)
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return fmt.Errorf("admin listen on %s: %w", addr, err)
+		}
+		s.adminSrvs = append(s.adminSrvs, srv)
+		go func() {
+			var err error
+			if tlsCfg != nil {
+				err = srv.ServeTLS(ln, "", "")
+			} else {
+				err = srv.Serve(ln)
+			}
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.logger.Error("admin server error", "error", err)
+			}
+		}()
+		s.logger.Info("admin listening", "address", ln.Addr().String(), "tls", tlsCfg != nil)
+	}
+
+	if hasUnix {
+		path := s.cfg.Listen.AdminUnixSocket
+		if err := removeStaleSocket(path); err != nil {
+			return err
+		}
+		ln, err := net.Listen("unix", path)
+		if err != nil {
+			return fmt.Errorf("admin listen on unix %s: %w", path, err)
+		}
+		// Callers authenticate by SO_PEERCRED; group access controls who may connect.
+		if err := os.Chmod(path, 0o660); err != nil {
+			ln.Close()
+			return fmt.Errorf("chmod admin socket: %w", err)
+		}
+		srv := newServer()
+		srv.ConnContext = bootstrap.ContextWithConn
+		s.adminSrvs = append(s.adminSrvs, srv)
+		go func() {
+			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				s.logger.Error("admin unix server error", "error", err)
+			}
+		}()
+		s.logger.Info("admin listening", "unix_socket", path)
+	}
+	return nil
 }
 
-func (s *Server) stopMetricsServer() {
-	if s.adminSrv == nil {
-		return
+func (s *Server) adminTLSConfig() (*tls.Config, error) {
+	at := s.cfg.Listen.AdminTLS
+	cert, err := tls.LoadX509KeyPair(at.CertFile, at.KeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("admin_tls keypair: %w", err)
 	}
+	cfg := s.forwarder.tls.Server()
+	cfg.Certificates = []tls.Certificate{cert}
+	if at.ClientCAFile != "" {
+		pemBytes, err := os.ReadFile(at.ClientCAFile)
+		if err != nil {
+			return nil, fmt.Errorf("admin_tls client_ca_file: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, errors.New("admin_tls client_ca_file: no certificates")
+		}
+		cfg.ClientCAs = pool
+		// Optional so non-mTLS bootstrap (JWT) callers can still connect; presented certs must verify.
+		cfg.ClientAuth = tls.VerifyClientCertIfGiven
+	}
+	return cfg, nil
+}
+
+func removeStaleSocket(path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("admin socket %s: %w", path, err)
+	}
+	if fi.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("admin socket path %s exists and is not a socket", path)
+	}
+	return os.Remove(path)
+}
+
+func (s *Server) stopAdmin() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := s.adminSrv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		s.logger.Warn("metrics server shutdown error", "error", err)
+	for _, srv := range s.adminSrvs {
+		if err := srv.Shutdown(shutdownCtx); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			s.logger.Warn("admin server shutdown error", "error", err)
+		}
 	}
-	s.adminSrv = nil
+	s.adminSrvs = nil
+	if p := s.cfg.Listen.AdminUnixSocket; p != "" {
+		_ = removeStaleSocket(p)
+	}
 }

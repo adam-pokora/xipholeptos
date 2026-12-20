@@ -1,0 +1,11 @@
+---
+description: Agent shells use ~/.zshrc.agent and xipholeptos xip_ tokens only
+alwaysApply: true
+---
+
+# Agent shell and credentials
+
+- Agent login and interactive shells must use `~/.zshrc.agent`. Never source `~/.zshrc`.
+- Agent shells must export `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `ALL_PROXY`, `all_proxy`, `NO_PROXY`, and `no_proxy` for xipholeptos. `~/.zshenv` and `~/.zshrc.agent` load `~/.config/xipholeptos/proxy-env.sh`.
+- Authenticate to GitHub, GitLab, Jira, and Vault only through xipholeptos with a short-lived `xip_` client token.
+- Read the `xip_` token from `~/.config/xipholeptos/run/client.token` when needed for curl or other proxied requests. Mint a new one with the `mint-xipholeptos-token` skill if the file is missing or the proxy returns 407.

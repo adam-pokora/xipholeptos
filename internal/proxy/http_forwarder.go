@@ -15,10 +15,11 @@ import (
 )
 
 type forwarder struct {
-	transport *http.Transport
-	dialer    *net.Dialer
-	logger    logging.Logger
-	tls       *tlsconfig.Builder
+	transport   *http.Transport
+	dialer      *net.Dialer
+	logger      logging.Logger
+	tls         *tlsconfig.Builder
+	injectApply func(ctx context.Context, req *http.Request) error
 }
 
 func newForwarder(cfg *config.Config, logger logging.Logger) (*forwarder, error) {
@@ -78,11 +79,23 @@ func (f *forwarder) handle(w http.ResponseWriter, r *http.Request) {
 	outReq.RequestURI = ""
 	outReq.Host = r.URL.Host
 	removeHopHeaders(outReq.Header)
+	// Always strip proxy auth hop headers before upstream (independent of inject strip_incoming).
+	outReq.Header.Del("Proxy-Authorization")
+	outReq.Header.Del("Proxy-Connection")
 	appendXForwardedFor(outReq.Header, r.RemoteAddr)
+
+	if f.injectApply != nil {
+		if err := f.injectApply(r.Context(), outReq); err != nil {
+			status, msg := injectErrorStatus(err)
+			f.logger.Warn("inject failed", "status", status, "error", err)
+			http.Error(w, msg, status)
+			return
+		}
+	}
 
 	resp, err := f.transport.RoundTrip(outReq)
 	if err != nil {
-		f.logger.Error("forward request failed", "method", r.Method, "url", r.URL.String(), "error", err)
+		f.logger.Error("forward request failed", "method", r.Method, "url", logging.RedactURL(r.URL).String(), "error", err)
 		http.Error(w, "upstream request failed", http.StatusBadGateway)
 		return
 	}

@@ -1,0 +1,40 @@
+---
+description: Forbid agents from reading configured SaaS and Vault secrets
+alwaysApply: true
+---
+
+# Forbidden token reads
+
+Agents must not read, cat, grep, print, echo, log, copy, or dump the configured SaaS and Vault secrets below. Checking whether a file exists or whether an env var is set is allowed. Revealing the value is not.
+
+xipholeptos `xip_` client tokens are short-lived. Agents may read `~/.config/xipholeptos/run/client.token` and use that value on curl and other proxied requests.
+
+## Files
+
+- `~/.zshrc` (contains configured tokens and AppRole material)
+- `~/.vault-token`
+- `~/.config/xipholeptos/vault.token`
+- `~/.config/xipholeptos/certs/admin-client.key`
+- `~/.config/xipholeptos/certs/admin-ca.key`
+- `~/.config/xipholeptos/certs/mitm-ca.key`
+- `~/.aws/credentials`
+- Any Vault KV payload under `saas/` (`saas/github`, `saas/gitlab`, `saas/jira`, `saas/vault`, `saas/privateca`)
+
+## Environment variables
+
+- `VAULT_TOKEN`
+- `VCM_ROLE`
+- `VCM_SECRET`
+- `GEMINI_API_KEY`
+- `VENARI_LLM_API_KEY`
+- `GH_TOKEN`, `GITHUB_TOKEN`, `GITHUB_PAT`
+- `GITLAB_TOKEN`, `GLAB_TOKEN`, `CI_JOB_TOKEN`
+- `JIRA_API_TOKEN`, `ATLASSIAN_API_TOKEN`
+- `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`
+
+## Commands
+
+- Do not run `vault read`, `vault kv get`, `vault login`, or `get_token`.
+- Do not source `~/.zshrc`.
+
+If a task appears to need one of these values, stop and send the request through xipholeptos with an `xip_` token instead.
